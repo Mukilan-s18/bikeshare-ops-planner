@@ -159,6 +159,100 @@ def run_seasonal_naive(
     )
 
 
+def run_chronos_rolling(
+    full_df: pl.DataFrame,
+    target_dtedays: List[str],
+    context_hours: int = 504,
+    model_id: str = "amazon/chronos-t5-mini",
+) -> Tuple[pl.DataFrame, float]:
+    """Pretrained foundation model: Amazon Chronos-T5-Mini rolling 24h CPU inference."""
+    truststore.inject_into_ssl()
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    import torch
+    from chronos import ChronosPipeline
+
+    torch.set_num_threads(1)
+    t0 = time.perf_counter()
+    try:
+        pipeline = ChronosPipeline.from_pretrained(
+            model_id,
+            device_map="cpu",
+            dtype=torch.float32,
+            local_files_only=True,
+        )
+    except Exception:
+        pipeline = ChronosPipeline.from_pretrained(
+            model_id,
+            device_map="cpu",
+            dtype=torch.float32,
+        )
+
+    # Strictly slice each day's past context (< day_start) before batching independent forward passes
+    ctx_tensors: List[torch.Tensor] = []
+    day_meta: List[Tuple[pl.DataFrame, np.ndarray]] = []
+    max_len = 0
+    for dteday in target_dtedays:
+        day_start = datetime.strptime(dteday, "%Y-%m-%d")
+        day_end = day_start + timedelta(hours=23)
+
+        hist_slice = (
+            full_df.filter(pl.col("ds") < day_start)
+            .sort("ds")
+            .tail(context_hours)
+        )
+        day_rows = (
+            full_df.filter((pl.col("ds") >= day_start) & (pl.col("ds") <= day_end))
+            .sort("ds")
+        )
+        ctx_vals = hist_slice["y"].to_numpy().astype(np.float32)
+        max_len = max(max_len, day_rows.height)
+        ctx_tensors.append(torch.tensor(ctx_vals, dtype=torch.float32))
+        day_meta.append((day_rows, ctx_vals))
+
+    quantiles, _ = pipeline.predict_quantiles(
+        ctx_tensors,
+        prediction_length=max_len,
+        quantile_levels=[0.1, 0.5, 0.9],
+    )
+
+    chunks: List[pl.DataFrame] = []
+    for idx, (day_rows, ctx_vals) in enumerate(day_meta):
+        h = day_rows.height
+        q_np = quantiles[idx, :h, :].detach().cpu().numpy()
+        p10 = np.clip(q_np[:, 0], 0.0, None)
+        p50 = np.clip(q_np[:, 1], 0.0, None)
+        p90 = np.clip(q_np[:, 2], 0.0, None)
+
+        last_7d = ctx_vals[-168:] if len(ctx_vals) >= 168 else ctx_vals
+        prior_14d = ctx_vals[:-168] if len(ctx_vals) > 168 else ctx_vals
+        same_hr_last_week = (
+            ctx_vals[-168 : -168 + h]
+            if len(ctx_vals) >= 168
+            else np.zeros(h)
+        )
+        trend_ratio = float(np.mean(last_7d) / max(1.0, np.mean(prior_14d)))
+
+        chunks.append(
+            pl.DataFrame(
+                {
+                    "unique_id": day_rows["unique_id"],
+                    "ds": day_rows["ds"],
+                    "dteday": day_rows["dteday"],
+                    "y_pred": p50.astype(np.float64),
+                    "chronos_p10": p10.astype(np.float64),
+                    "chronos_p90": p90.astype(np.float64),
+                    "ctx_same_hr_last_week": same_hr_last_week.astype(np.float64),
+                    "ctx_7d_mean": np.full(h, float(np.mean(last_7d))),
+                    "ctx_21d_mean": np.full(h, float(np.mean(ctx_vals))),
+                    "ctx_trend_ratio": np.full(h, trend_ratio),
+                }
+            )
+        )
+
+    elapsed = time.perf_counter() - t0
+    return pl.concat(chunks).sort("ds"), elapsed
+
+
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
     """Compute MAE, RMSE, and R2."""
     err = y_true - y_pred

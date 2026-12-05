@@ -478,3 +478,101 @@ def run_tuning_experiments(
     return pl.DataFrame(records)
 
 
+def run_optuna_study(
+    pre_test_df: pl.DataFrame,
+    val_days: int = VAL_DAYS,
+    n_trials: int = 10,
+) -> pl.DataFrame:
+    """Run an Optuna hyperparameter study strictly on pre-test validation data.
+
+    Tunes history_days, max_depth, learning_rate, and num_leaves without touching the 28-day test split.
+    """
+    import optuna
+
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    unique_pre_days = pre_test_df["dteday"].unique().sort().to_list()
+    val_dtedays = unique_pre_days[-val_days:]
+    val_start_ds = datetime.strptime(val_dtedays[0], "%Y-%m-%d")
+
+    train_base = pre_test_df.filter(pl.col("ds") < val_start_ds)
+    val_actual = pre_test_df.filter(pl.col("ds") >= val_start_ds)
+    val_sim = simulate_weather_forecast(val_actual, horizon=24, seed=101)
+
+    trial_records: List[Dict[str, Any]] = []
+
+    def objective(trial: optuna.Trial) -> float:
+        t0 = time.perf_counter()
+        history_days = trial.suggest_categorical("history_days", [180, 365, 675])
+        max_depth = trial.suggest_int("max_depth", 4, 10)
+        learning_rate = trial.suggest_float("learning_rate", 0.03, 0.09, log=True)
+        num_leaves = trial.suggest_int("num_leaves", 15, 95, step=16)
+
+        train_slice = train_base
+        if history_days < 675:
+            cutoff = val_start_ds - timedelta(days=int(history_days))
+            train_slice = train_base.filter(pl.col("ds") >= cutoff)
+
+        spec = ModelSpec(
+            name=f"optuna_trial_{trial.number}",
+            history_days=history_days,
+            lags=CHAMPION_SPEC.lags,
+            lag_transforms=CHAMPION_SPEC.lag_transforms,
+            lgbm_params={
+                **CHAMPION_SPEC.lgbm_params,
+                "max_depth": max_depth,
+                "learning_rate": learning_rate,
+                "num_leaves": num_leaves,
+            },
+        )
+        fcst = build_mlforecast(spec)
+        fit_mlforecast_with_spec(fcst, train_slice, spec)
+        preds_df, _ = rolling_mlforecast_predict(
+            fcst=fcst,
+            full_df=pre_test_df,
+            future_weather_df=val_sim,
+            target_dtedays=val_dtedays,
+            capture_features=False,
+        )
+        elapsed = time.perf_counter() - t0
+        joined = preds_df.join(
+            val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner"
+        ).filter(pl.col("is_observed"))
+        metrics = compute_metrics(joined["y"].to_numpy(), joined["y_pred"].to_numpy())
+        trial_records.append(
+            {
+                "trial": int(trial.number) + 1,
+                "history_days": int(history_days),
+                "max_depth": int(max_depth),
+                "learning_rate": round(float(learning_rate), 4),
+                "num_leaves": int(num_leaves),
+                "val_mae": round(metrics["mae"], 2),
+                "val_rmse": round(metrics["rmse"], 2),
+                "runtime_sec": round(elapsed, 2),
+            }
+        )
+        return metrics["mae"]
+
+    sampler = optuna.samplers.TPESampler(seed=42)
+    study = optuna.create_study(direction="minimize", sampler=sampler)
+    study.optimize(objective, n_trials=n_trials)
+
+    return pl.DataFrame(trial_records).sort("val_mae")
+
+
+def build_optuna_champion_spec(optuna_df: pl.DataFrame) -> ModelSpec:
+    """Construct the Champion ModelSpec directly from the top-performing Optuna trial."""
+    best = optuna_df.sort(["val_mae", "val_rmse"]).row(0, named=True)
+    hist_days = int(best["history_days"])
+    return ModelSpec(
+        name="lgbm_optuna_champion",
+        history_days=None if hist_days >= 675 else hist_days,
+        lags=CHAMPION_SPEC.lags,
+        lag_transforms=CHAMPION_SPEC.lag_transforms,
+        lgbm_params={
+            **CHAMPION_SPEC.lgbm_params,
+            "max_depth": int(best["max_depth"]),
+            "learning_rate": float(best["learning_rate"]),
+            "num_leaves": int(best["num_leaves"]),
+        },
+        use_recency_weights=CHAMPION_SPEC.use_recency_weights,
+    )

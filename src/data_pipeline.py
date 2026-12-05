@@ -100,6 +100,63 @@ def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
 
     return aligned
 
+
+def simulate_weather_forecast(
+    df: pl.DataFrame,
+    horizon: int = 24,
+    seed: int = WEATHER_NOISE_SEED,
+    temp_noise_c: float = TEMP_NOISE_STD_C,
+    hum_noise: float = HUM_NOISE_STD,
+    wind_noise: float = WIND_NOISE_STD,
+    weathersit_flip_prob: float = WEATHERSIT_FLIP_PROB,
+) -> pl.DataFrame:
+    """Simulate realistic meteorological forecast error over a future forecast horizon.
+
+    At 11:59 PM prior to day D, an operator has a weather forecast rather than exact realized
+    weather. This function injects realistic Gaussian error (e.g. +/- 2 C on temperature)
+    into the 24-hour forecast covariates while keeping training history on actual weather.
+    """
+    if df.height == 0:
+        return df
+
+    rng = np.random.default_rng(seed)
+    n = df.height
+
+    # Smooth forecast bias per 24h block + hourly perturbation so forecasts behave realistically
+    n_blocks = max(1, (n + horizon - 1) // horizon)
+    block_temp_bias = rng.normal(0.0, (temp_noise_c * 0.7) / TEMP_SCALE_C, size=n_blocks)
+    hourly_temp_jitter = rng.normal(0.0, (temp_noise_c * 0.7) / TEMP_SCALE_C, size=n)
+    block_idx = np.arange(n) // horizon
+    temp_delta = block_temp_bias[block_idx] + hourly_temp_jitter
+
+    # Coherent shift in feels-like temperature
+    atemp_delta = temp_delta * (TEMP_SCALE_C / ATEMP_SCALE_C)
+
+    hum_delta = rng.normal(0.0, hum_noise, size=n)
+    wind_delta = rng.normal(0.0, wind_noise, size=n)
+
+    temp_fc = np.clip(df["temp"].to_numpy() + temp_delta, 0.0, 1.0)
+    atemp_fc = np.clip(df["atemp"].to_numpy() + atemp_delta, 0.0, 1.0)
+    hum_fc = np.clip(df["hum"].to_numpy() + hum_delta, 0.0, 1.0)
+    wind_fc = np.clip(df["windspeed"].to_numpy() + wind_delta, 0.0, 1.0)
+
+    ws_actual = df["weathersit"].to_numpy().copy()
+    flip_mask = rng.random(n) < weathersit_flip_prob
+    flip_dir = rng.choice([-1, 1], size=n)
+    ws_fc = np.where(flip_mask, np.clip(ws_actual + flip_dir, 1, 4), ws_actual)
+
+    return df.with_columns(
+        pl.Series("temp", np.round(temp_fc, 4)),
+        pl.Series("atemp", np.round(atemp_fc, 4)),
+        pl.Series("hum", np.round(hum_fc, 4)),
+        pl.Series("windspeed", np.round(wind_fc, 4)),
+        pl.Series("weathersit", ws_fc.astype(np.int64)),
+        # Preserve actuals solely for post-hoc evaluation & forecast-error audit (never fed to model)
+        pl.col("temp").alias("actual_temp"),
+        pl.col("weathersit").alias("actual_weathersit"),
+    )
+
+
 def get_train_test_split_dates(
     df: pl.DataFrame, test_days: int = TEST_DAYS
 ) -> Tuple[datetime, datetime, list[str]]:

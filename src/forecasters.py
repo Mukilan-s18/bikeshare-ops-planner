@@ -264,3 +264,217 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
     return {"mae": mae, "rmse": rmse, "r2": r2}
 
 
+def run_tuning_experiments(
+    pre_test_df: pl.DataFrame,
+    val_days: int = VAL_DAYS,
+) -> pl.DataFrame:
+    """Run structured tuning across 3 dimensions on a pre-test validation split (zero test leakage).
+
+    Dimensions varied (1 at a time around the baseline/champion settings):
+      1. Training History Length: 180 days vs 365 days vs Full pre-test history
+      2. Feature Engineering (Lags & Rolling Windows): Basic vs Multi-day vs Rich
+      3. Model Complexity (LightGBM Depth / Leaves / LR): Shallow vs Balanced vs Deep
+    """
+    unique_pre_days = pre_test_df["dteday"].unique().sort().to_list()
+    val_dtedays = unique_pre_days[-val_days:]
+    val_start_ds = datetime.strptime(val_dtedays[0], "%Y-%m-%d")
+
+    train_base = pre_test_df.filter(pl.col("ds") < val_start_ds)
+    val_actual = pre_test_df.filter(pl.col("ds") >= val_start_ds)
+    val_sim = simulate_weather_forecast(val_actual, horizon=24, seed=101)
+
+    experiments: List[Tuple[str, str, ModelSpec]] = [
+        # Dimension 1: History Window
+        (
+            "History Window",
+            "180 days history",
+            ModelSpec(
+                name="hist_180d",
+                history_days=180,
+                lags=CHAMPION_SPEC.lags,
+                lag_transforms=CHAMPION_SPEC.lag_transforms,
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+            ),
+        ),
+        (
+            "History Window",
+            "365 days history",
+            ModelSpec(
+                name="hist_365d",
+                history_days=365,
+                lags=CHAMPION_SPEC.lags,
+                lag_transforms=CHAMPION_SPEC.lag_transforms,
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+            ),
+        ),
+        (
+            "History Window",
+            "Full pre-test history (~675d)",
+            CHAMPION_SPEC,
+        ),
+        # Dimension 2: Lag & Rolling Features
+        (
+            "Lag & Window Features",
+            "Recursive [1,2,3,24,48,168] + 24h/168h stats",
+            ModelSpec(
+                name="feat_recursive",
+                history_days=None,
+                lags=[1, 2, 3, 24, 48, 168],
+                lag_transforms={
+                    24: [RollingMean(window_size=24), RollingStd(window_size=24)],
+                    168: [RollingMean(window_size=24)],
+                },
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+            ),
+        ),
+        (
+            "Lag & Window Features",
+            "Basic lags [24, 168]",
+            ModelSpec(
+                name="feat_basic",
+                history_days=None,
+                lags=[24, 168],
+                lag_transforms={},
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+            ),
+        ),
+        (
+            "Lag & Window Features",
+            "Multi-lag [1, 24, 48, 168] + 24h/168h RollingMean",
+            CHAMPION_SPEC,
+        ),
+        (
+            "Lag & Window Features",
+            "Two-week [1,24,48,168,336] + 168h Mean/Std",
+            ModelSpec(
+                name="feat_2wk_std",
+                history_days=None,
+                lags=[1, 24, 48, 168, 336],
+                lag_transforms={
+                    24: [RollingMean(window_size=24), RollingMean(window_size=168), RollingStd(window_size=168)],
+                    168: [RollingMean(window_size=24)],
+                },
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+                use_recency_weights=False,
+            ),
+        ),
+        # Dimension 3: LightGBM Complexity
+        (
+            "Model Complexity",
+            "Shallow (depth=4, leaves=15)",
+            ModelSpec(
+                name="lgbm_shallow",
+                history_days=None,
+                lags=CHAMPION_SPEC.lags,
+                lag_transforms=CHAMPION_SPEC.lag_transforms,
+                lgbm_params={
+                    **CHAMPION_SPEC.lgbm_params,
+                    "max_depth": 4,
+                    "num_leaves": 15,
+                    "n_estimators": 250,
+                },
+            ),
+        ),
+        (
+            "Model Complexity",
+            "Balanced (depth=7, leaves=63)",
+            CHAMPION_SPEC,
+        ),
+        (
+            "Model Complexity",
+            "Deep (depth=10, leaves=127, lr=0.03)",
+            ModelSpec(
+                name="lgbm_deep",
+                history_days=None,
+                lags=CHAMPION_SPEC.lags,
+                lag_transforms=CHAMPION_SPEC.lag_transforms,
+                lgbm_params={
+                    **CHAMPION_SPEC.lgbm_params,
+                    "max_depth": 10,
+                    "num_leaves": 127,
+                    "learning_rate": 0.03,
+                    "n_estimators": 450,
+                },
+            ),
+        ),
+        # Dimension 4: Sample Recency Weighting
+        (
+            "Sample Weighting",
+            "Uniform Weights (Selected)",
+            CHAMPION_SPEC,
+        ),
+        (
+            "Sample Weighting",
+            "Linear Recency Weights (0.4 -> 1.0)",
+            ModelSpec(
+                name="weight_recency",
+                history_days=None,
+                lags=CHAMPION_SPEC.lags,
+                lag_transforms=CHAMPION_SPEC.lag_transforms,
+                lgbm_params=CHAMPION_SPEC.lgbm_params,
+                use_recency_weights=True,
+            ),
+        ),
+    ]
+
+    records = []
+    seen_specs: Dict[str, Dict[str, Any]] = {}
+
+    for dimension, setting_label, spec in experiments:
+        if spec.name in seen_specs:
+            cached = seen_specs[spec.name]
+            records.append(
+                {
+                    "dimension": dimension,
+                    "setting": setting_label,
+                    "spec_name": spec.name,
+                    "val_mae": cached["val_mae"],
+                    "val_rmse": cached["val_rmse"],
+                    "runtime_sec": cached["runtime_sec"],
+                    "is_selected": spec.name == CHAMPION_SPEC.name,
+                }
+            )
+            continue
+
+        t0 = time.perf_counter()
+        train_slice = train_base
+        if spec.history_days is not None:
+            cutoff = val_start_ds - timedelta(days=spec.history_days)
+            train_slice = train_base.filter(pl.col("ds") >= cutoff)
+
+        fcst = build_mlforecast(spec)
+        fit_mlforecast_with_spec(fcst, train_slice, spec)
+
+        preds_df, _ = rolling_mlforecast_predict(
+            fcst=fcst,
+            full_df=pre_test_df,
+            future_weather_df=val_sim,
+            target_dtedays=val_dtedays,
+            capture_features=False,
+        )
+        elapsed = time.perf_counter() - t0
+
+        joined = preds_df.join(
+            val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner"
+        ).filter(pl.col("is_observed"))
+        metrics = compute_metrics(
+            joined["y"].to_numpy(), joined["y_pred"].to_numpy()
+        )
+        seen_specs[spec.name] = {
+            "val_mae": round(metrics["mae"], 2),
+            "val_rmse": round(metrics["rmse"], 2),
+            "runtime_sec": round(elapsed, 2),
+        }
+        records.append(
+            {
+                "dimension": dimension,
+                "setting": setting_label,
+                "spec_name": spec.name,
+                **seen_specs[spec.name],
+                "is_selected": spec.name == CHAMPION_SPEC.name,
+            }
+        )
+
+    return pl.DataFrame(records)
+
+

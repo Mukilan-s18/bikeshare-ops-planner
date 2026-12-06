@@ -470,3 +470,180 @@ def _build_operator_recommendation(
     return strategy
 
 
+def build_dispatch_schedule(
+    peak_cards: List[Dict[str, Any]],
+    day_rows: pl.DataFrame,
+    buffer_bikes: int = 0,
+) -> List[Dict[str, Any]]:
+    """Build a structured 3-shift operational dispatch schedule for fleet crews."""
+    if not peak_cards:
+        return []
+    is_work = int(day_rows["workingday"][0]) == 1
+    is_holiday = int(day_rows["holiday"][0]) == 1
+    max_ws = int(day_rows["weathersit"].max())
+    sorted_peaks = sorted(peak_cards, key=lambda c: c["hr"])
+
+    if is_work and not is_holiday:
+        morning_peaks = [c for c in sorted_peaks if c["hr"] <= 11]
+        evening_peaks = [c for c in sorted_peaks if c["hr"] >= 15]
+        am_target = morning_peaks[0] if morning_peaks else sorted_peaks[0]
+        pm_target = evening_peaks[-1] if evening_peaks else sorted_peaks[-1]
+        shifts = [
+            {
+                "Shift Window": f"{format_hour_12h(max(0, am_target['hr'] - 2))} – {format_hour_12h(max(0, am_target['hr'] - 1))}",
+                "Operation": "Pre-Morning Commute Staging",
+                "Target Zone": "Residential Hubs → Transit Corridors",
+                "Target Volume": f"~{am_target['expected_rentals']} bikes/hr at {am_target['hour_label']}",
+            },
+            {
+                "Shift Window": "12:00 PM – 2:00 PM",
+                "Operation": "Midday Dock Balancing",
+                "Target Zone": "Clear saturated office docks & restock core",
+                "Target Volume": "Maintain 40–60% dock fill",
+            },
+            {
+                "Shift Window": f"{format_hour_12h(max(0, pm_target['hr'] - 2))} – {format_hour_12h(max(0, pm_target['hr'] - 1))}",
+                "Operation": "Pre-Evening Rush Rotation",
+                "Target Zone": "Downtown / Office Docks → Rail & Residential",
+                "Target Volume": f"~{pm_target['expected_rentals']} bikes/hr at {pm_target['hour_label']}",
+            },
+        ]
+    else:
+        top_p = max(peak_cards, key=lambda c: c["expected_rentals"])
+        shifts = [
+            {
+                "Shift Window": f"{format_hour_12h(max(0, top_p['hr'] - 2))} – {format_hour_12h(max(0, top_p['hr'] - 1))}",
+                "Operation": "Pre-Peak Leisure Staging",
+                "Target Zone": "Parks, Waterfronts & Cultural Corridors",
+                "Target Volume": f"~{top_p['expected_rentals']} bikes/hr at {top_p['hour_label']}",
+            },
+            {
+                "Shift Window": f"{format_hour_12h(min(23, top_p['hr'] + 1))} – {format_hour_12h(min(23, top_p['hr'] + 3))}",
+                "Operation": "Return-Wave Clearance",
+                "Target Zone": "High-density trailheads & tourist docks",
+                "Target Volume": "Prevent dock overflow after midday peak",
+            },
+        ]
+
+    if buffer_bikes > 0:
+        note = "Covered hubs prioritized (rain/snow)" if max_ws >= 3 else "Central transit hubs"
+        shifts.append(
+            {
+                "Shift Window": "All-Day Contingency",
+                "Operation": "Conformal Uncertainty Reserve",
+                "Target Zone": note,
+                "Target Volume": f"+{buffer_bikes} unallocated buffer bikes",
+            }
+        )
+    return shifts
+
+
+def diagnose_forecast_error(
+    fcst: Any,
+    full_df: pl.DataFrame,
+    day_df: pl.DataFrame,
+    dteday: str,
+    model_key: str,
+) -> Dict[str, Any]:
+    """Post-hoc error decomposition explaining why predicted vs. actual diverged on a test day."""
+    obs_day = day_df.filter(pl.col("is_observed")).sort("ds")
+    actual_total = float(obs_day["y"].sum())
+    pred_total = float(obs_day["y_pred"].sum())
+    total_err = pred_total - actual_total
+    day_mae = float(np.mean(np.abs(obs_day["y_pred"].to_numpy() - obs_day["y"].to_numpy())))
+
+    # Single largest hourly miss
+    err_df = obs_day.with_columns((pl.col("y_pred") - pl.col("y")).alias("err")).with_columns(
+        pl.col("err").abs().alias("abs_err")
+    )
+    worst_row = err_df.sort("abs_err", descending=True).head(1).to_dicts()[0]
+    worst_hr_label = format_hour_12h(int(worst_row["hr"]))
+    worst_pred = int(round(float(worst_row["y_pred"])))
+    worst_act = int(round(float(worst_row["y"])))
+
+    fc_temp_c = float(day_df["temp"].mean()) * TEMP_SCALE_C
+    act_temp_c = float(day_df["actual_temp"].mean()) * TEMP_SCALE_C
+    temp_miss_c = fc_temp_c - act_temp_c
+    fc_ws_max = int(day_df["weathersit"].max())
+    act_ws_max = int(day_df["actual_weathersit"].max())
+    is_holiday = int(day_df["holiday"].max()) == 1
+
+    if model_key == "lgbm":
+        day_start = datetime.strptime(dteday, "%Y-%m-%d")
+        hist_df = to_mlforecast_df(full_df.filter(pl.col("ds") < day_start), include_target=True)
+        oracle_day = day_df.sort("ds").with_columns(
+            pl.col("actual_temp").alias("temp"),
+            pl.col("actual_weathersit").alias("weathersit"),
+        )
+        oracle_preds = fcst.predict(
+            h=oracle_day.height,
+            new_df=hist_df,
+            X_df=to_mlforecast_df(oracle_day, include_target=False),
+        )
+        oracle_obs = (
+            oracle_day.with_columns(pl.Series("oracle_pred", np.clip(oracle_preds["lgbm"].to_numpy(), 0.0, None)))
+            .filter(pl.col("is_observed"))
+        )
+        oracle_total = float(oracle_obs["oracle_pred"].sum())
+        weather_miss_effect = pred_total - oracle_total
+        residual_effect = oracle_total - actual_total
+
+        parts = []
+        if abs(weather_miss_effect) >= 40:
+            parts.append(
+                f"**Meteorological forecast miss** accounted for **{weather_miss_effect:+.0f} bikes** "
+                f"(forecasted avg {fc_temp_c:.1f}°C / {WEATHER_LABELS.get(fc_ws_max, '')} vs. "
+                f"realized {act_temp_c:.1f}°C / {WEATHER_LABELS.get(act_ws_max, '')})."
+            )
+        else:
+            parts.append(
+                f"Meteorological forecast noise was minor (**{weather_miss_effect:+.0f} bikes**, "
+                f"temp error {temp_miss_c:+.1f}°C)."
+            )
+
+        if is_holiday and abs(residual_effect) >= 150:
+            parts.append(
+                f"The remaining **{residual_effect:+.0f} bikes** residual reflects **rare public-holiday behavior** "
+                f"(only a handful of matching winter holidays exist in 2011–2012 training history)."
+            )
+        elif act_ws_max >= 3 and abs(residual_effect) >= 150:
+            parts.append(
+                f"The remaining **{residual_effect:+.0f} bikes** residual reflects **steep commuter drop-off during observed precipitation**."
+            )
+        else:
+            parts.append(
+                f"Remaining model/behavioral residual across 24 hours: **{residual_effect:+.0f} bikes** (Day MAE: {day_mae:.1f} bikes/hr)."
+            )
+
+        parts.append(
+            f"Largest single-hour miss occurred at **{worst_hr_label}** (predicted {worst_pred:,} vs. actual {worst_act:,})."
+        )
+        return {
+            "total_error_bikes": round(total_err, 1),
+            "day_mae": round(day_mae, 2),
+            "weather_miss_bikes": round(weather_miss_effect, 1),
+            "residual_bikes": round(residual_effect, 1),
+            "worst_hour": worst_hr_label,
+            "diagnosis_text": " ".join(parts),
+        }
+
+    # Baseline or Chronos post-hoc diagnosis
+    missing_reason = (
+        "last week's exact ridership carried forward despite today's weather/holiday shift"
+        if model_key == "baseline"
+        else "univariate 21-day context without weather or holiday covariates"
+    )
+    diag = (
+        f"Total daily error: **{total_err:+.0f} bikes** (Day MAE: {day_mae:.1f} bikes/hr). "
+        f"This miss stems primarily from {missing_reason}. "
+        f"Largest single-hour miss occurred at **{worst_hr_label}** (predicted {worst_pred:,} vs. actual {worst_act:,})."
+    )
+    return {
+        "total_error_bikes": round(total_err, 1),
+        "day_mae": round(day_mae, 2),
+        "weather_miss_bikes": 0.0,
+        "residual_bikes": round(total_err, 1),
+        "worst_hour": worst_hr_label,
+        "diagnosis_text": diag,
+    }
+

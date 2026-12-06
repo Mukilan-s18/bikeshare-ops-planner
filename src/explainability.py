@@ -647,3 +647,184 @@ def diagnose_forecast_error(
         "diagnosis_text": diag,
     }
 
+
+def run_what_if_lgbm(
+    fcst: Any,
+    cqr_bundle: ConformalIntervalBundle,
+    xai_engine: ExplainabilityEngine,
+    full_df: pl.DataFrame,
+    day_sim_df: pl.DataFrame,
+    dteday: str,
+    new_temp_c: float,
+    new_weathersit: int,
+    new_hum_pct: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Run live counterfactual inference, MAPIE conformal bounds, and SHAP XAI on a What-If override."""
+    day_start = datetime.strptime(dteday, "%Y-%m-%d")
+    hist_df = to_mlforecast_df(full_df.filter(pl.col("ds") < day_start), include_target=True)
+
+    orig_day = day_sim_df.sort("ds")
+    orig_temp_c = float(orig_day["temp"].mean()) * TEMP_SCALE_C
+    temp_delta_norm = (new_temp_c - orig_temp_c) / TEMP_SCALE_C
+    atemp_delta_norm = (new_temp_c - orig_temp_c) / 50.0
+
+    mod_day = orig_day.with_columns(
+        (pl.col("temp") + temp_delta_norm).clip(0.0, 1.0).alias("temp"),
+        (pl.col("atemp") + atemp_delta_norm).clip(0.0, 1.0).alias("atemp"),
+        pl.lit(int(new_weathersit)).cast(pl.Int64).alias("weathersit"),
+    )
+    if new_hum_pct is not None:
+        mod_day = mod_day.with_columns(
+            pl.lit(float(new_hum_pct) / HUM_SCALE_PCT).clip(0.0, 1.0).alias("hum")
+        )
+
+    x_future = to_mlforecast_df(mod_day, include_target=False)
+    captured: List[pl.DataFrame] = []
+
+    def _cap(step_x: pl.DataFrame) -> pl.DataFrame:
+        captured.append(step_x)
+        return step_x
+
+    preds_df = fcst.predict(
+        h=mod_day.height,
+        new_df=hist_df,
+        X_df=x_future,
+        before_predict_callback=_cap,
+    )
+    y_pred = np.clip(preds_df["lgbm"].to_numpy(), 0.0, None)
+
+    feats_df = pl.concat(captured).with_columns(
+        mod_day["ds"].alias("ds"),
+        mod_day["dteday"].alias("dteday"),
+    )
+    X_mat = feats_df.select(xai_engine.feature_names).to_numpy()
+    ci_low, ci_high = predict_conformal_intervals(cqr_bundle, X_mat, y_pred)
+    shap_df = xai_engine.compute_shap_table(feats_df)
+
+    result_df = mod_day.with_columns(
+        pl.Series("y_pred", y_pred),
+        pl.Series("ci_lower", ci_low),
+        pl.Series("ci_upper", ci_high),
+    ).join(shap_df.drop(["dteday"]), on="ds", how="left")
+
+    orig_total = float(orig_day["y_pred"].sum())
+    new_total = float(result_df["y_pred"].sum())
+    delta_total = new_total - orig_total
+    pct_change = (100.0 * delta_total / max(1.0, orig_total))
+
+    # Compare SHAP changes in weather & temperature
+    weather_shap_delta = float(
+        result_df["shap_grp_weather"].sum() - orig_day["shap_grp_weather"].sum()
+    )
+    temp_shap_delta = float(
+        result_df["shap_grp_temperature"].sum() - orig_day["shap_grp_temperature"].sum()
+    )
+    hum_shap_delta = float(
+        result_df["shap_grp_humidity_wind"].sum() - orig_day["shap_grp_humidity_wind"].sum()
+    )
+
+    ws_name = WEATHER_LABELS.get(int(new_weathersit), "Updated Weather")
+    direction_word = "increased" if delta_total >= 0 else "dropped"
+    what_if_text = (
+        f"Because you adjusted the forecast to **{ws_name}** and average temperature to **{new_temp_c:.1f}°C**, "
+        f"expected daily demand **{direction_word} by {abs(int(round(delta_total)))} rentals "
+        f"({abs(pct_change):.1f}%)** (from {int(round(orig_total))} to {int(round(new_total))}). "
+        f"Model attribution change: **forecasted weather conditions ({weather_shap_delta:+.0f} rentals)**, "
+        f"**forecasted temperature ({temp_shap_delta:+.0f} rentals)**"
+        f"{f', **humidity/wind ({hum_shap_delta:+.0f} rentals)**' if abs(hum_shap_delta) >= 5 else ''}."
+    )
+
+    unc_info = assess_day_uncertainty(result_df, cqr_bundle.cal_median_width)
+    return {
+        "df": result_df,
+        "orig_total": orig_total,
+        "new_total": new_total,
+        "delta_total": delta_total,
+        "pct_change": pct_change,
+        "what_if_text": what_if_text,
+        "uncertainty": unc_info,
+    }
+
+
+def validate_explanation_faithfulness(
+    fcst: Any,
+    xai_engine: ExplainabilityEngine,
+    full_df: pl.DataFrame,
+    test_lgbm_df: pl.DataFrame,
+    test_dtedays: List[str],
+) -> Dict[str, Any]:
+    """Empirically verify SHAP additivity and counterfactual faithfulness across all 28 test days."""
+    # 1. Exact TreeSHAP Additivity check
+    shap_cols = [f"shap_grp_{g}" for g in FEATURE_GROUP_LABELS]
+    shap_sum = test_lgbm_df["shap_base_value"].to_numpy() + np.sum(
+        test_lgbm_df.select(shap_cols).to_numpy(), axis=1
+    )
+    raw_pred = test_lgbm_df["shap_raw_pred"].to_numpy()
+    max_additivity_error = float(np.max(np.abs(shap_sum - raw_pred)))
+
+    # 2. Temperature counterfactual faithfulness (+8 C warmer vs original across test days)
+    shap_temp_deltas: List[float] = []
+    actual_temp_deltas: List[float] = []
+    temp_dir_matches = 0
+
+    # 3. Weather worsening counterfactual check (Clear -> Light Rain/Snow across clear hours)
+    weather_drop_pass = 0
+    weather_checks = 0
+    weather_deltas: List[float] = []
+
+    for dteday in test_dtedays:
+        day_start = datetime.strptime(dteday, "%Y-%m-%d")
+        hist_df = to_mlforecast_df(full_df.filter(pl.col("ds") < day_start), include_target=True)
+        day_orig = test_lgbm_df.filter(pl.col("dteday") == dteday).sort("ds")
+
+        # +8 C temperature perturbation
+        warmer_day = day_orig.with_columns(
+            (pl.col("temp") + (8.0 / TEMP_SCALE_C)).clip(0.0, 1.0).alias("temp"),
+            (pl.col("atemp") + (8.0 / 50.0)).clip(0.0, 1.0).alias("atemp"),
+        )
+        captured_w: List[pl.DataFrame] = []
+        preds_w = fcst.predict(
+            h=warmer_day.height,
+            new_df=hist_df,
+            X_df=to_mlforecast_df(warmer_day, include_target=False),
+            before_predict_callback=lambda x: (captured_w.append(x), x)[1],
+        )
+        feats_w = pl.concat(captured_w).with_columns(
+            warmer_day["ds"].alias("ds"), warmer_day["dteday"].alias("dteday")
+        )
+        shap_w = xai_engine.compute_shap_table(feats_w)
+
+        actual_delta = float(np.clip(preds_w["lgbm"].to_numpy(), 0.0, None).sum() - day_orig["y_pred"].sum())
+        shap_delta = float(shap_w["shap_grp_temperature"].sum() - day_orig["shap_grp_temperature"].sum())
+        actual_temp_deltas.append(actual_delta)
+        shap_temp_deltas.append(shap_delta)
+        if (actual_delta >= 0 and shap_delta >= 0) or (actual_delta <= 0 and shap_delta <= 0):
+            temp_dir_matches += 1
+
+        # Weather worsening check (set to Light Rain/Snow = 3 on days that are mostly Clear/Mist)
+        if int(day_orig["weathersit"].median()) <= 2:
+            weather_checks += 1
+            rain_day = day_orig.with_columns(pl.lit(3).cast(pl.Int64).alias("weathersit"))
+            preds_r = fcst.predict(
+                h=rain_day.height,
+                new_df=hist_df,
+                X_df=to_mlforecast_df(rain_day, include_target=False),
+            )
+            rain_delta = float(np.clip(preds_r["lgbm"].to_numpy(), 0.0, None).sum() - day_orig["y_pred"].sum())
+            weather_deltas.append(rain_delta)
+            if rain_delta < 0:
+                weather_drop_pass += 1
+
+    corr = float(np.corrcoef(shap_temp_deltas, actual_temp_deltas)[0, 1]) if len(actual_temp_deltas) > 1 else 1.0
+
+    # Plain-language audit across all generated day & peak explanations
+    return {
+        "shap_max_additivity_error": round(max_additivity_error, 8),
+        "temp_directional_agreement_pct": round(100.0 * temp_dir_matches / max(1, len(test_dtedays)), 1),
+        "temp_shap_vs_actual_corr": round(corr, 4),
+        "mean_warmer_8c_delta_rentals": round(float(np.mean(actual_temp_deltas)), 1),
+        "weather_rain_drop_pass_rate_pct": round(100.0 * weather_drop_pass / max(1, weather_checks), 1),
+        "mean_rain_shift_delta_rentals": round(float(np.mean(weather_deltas)), 1) if weather_deltas else 0.0,
+        "days_tested": len(test_dtedays),
+        "weather_days_tested": weather_checks,
+    }

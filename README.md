@@ -1,7 +1,11 @@
+![Bike-Share Demand Planner](docs/figures/project_banner.svg)
+
 # 🚲 Bike-Share Demand Planner (`bikeshare-ops-planner`)
 
 [![CI](https://github.com/Mukilan-s18/bikeshare-ops-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/Mukilan-s18/bikeshare-ops-planner/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-0d7480.svg)](https://www.python.org/downloads/)
+[![uv locked](https://img.shields.io/badge/uv-locked-5A45FF.svg)](uv.lock)
+[![License: MIT](https://img.shields.io/badge/License-MIT-047857.svg)](LICENSE)
 [![Polars](https://img.shields.io/badge/data-Polars-0d7480.svg)](https://pola.rs/)
 [![Nixtla MLForecast](https://img.shields.io/badge/pipeline-Nixtla%20MLForecast-1f3038.svg)](https://nixtlaverse.nixtla.io/mlforecast/)
 [![MAPIE Conformal](https://img.shields.io/badge/uncertainty-MAPIE%20CQR-047857.svg)](https://mapie.readthedocs.io/)
@@ -131,6 +135,7 @@ flowchart LR
 ├── .python-version                 # Target Python runtime (3.11)
 ├── .streamlit/config.toml          # Frost & Slate UI theme configuration
 ├── LICENSE                         # MIT License
+├── uv.lock                         # Pinned cross-platform dependency lockfile
 ├── app.py                          # Operator-first Streamlit dashboard (Frost & Slate design)
 ├── pipeline.py                     # Convenience entrypoint calling train_and_predict.py
 ├── train_and_predict.py            # Master training, Optuna + ablation tuning, calibration & XAI pipeline
@@ -139,7 +144,7 @@ flowchart LR
 ├── writeup.pdf                     # 1-page PDF write-up (explanation method, validation & limitations)
 ├── docs/
 │   ├── EXPLANATION_METHODOLOGY.md  # Full explanation method, validation & limitations write-up
-│   └── figures/                    # Empirical benchmark, conformal, and SHAP plots
+│   └── figures/                    # Hero banner, empirical benchmark, conformal & SHAP plots
 ├── src/
 │   ├── config.py                   # Feature definitions, scaling constants, paths
 │   ├── data_pipeline.py            # Polars 1h grid alignment & weather forecast simulator
@@ -162,11 +167,10 @@ flowchart LR
 ## Quickstart
 
 ### 1. Create Environment & Install Dependencies
-Requires Python 3.11+ (`uv` or standard `pip`):
+Requires Python 3.11+ (`uv` locked install recommended, or standard `pip`):
 
 ```bash
-uv venv --python 3.11 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
+uv sync --locked --dev
 ```
 
 <details>

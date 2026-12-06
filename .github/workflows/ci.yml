@@ -50,6 +50,8 @@ jobs:
           test -f train_and_predict.py
           test -f writeup.pdf
           test -f docs/EXPLANATION_METHODOLOGY.md
+          test -f docs/figures/project_banner.svg
+          test -f uv.lock
           test -f data/raw/hour.csv
           ! git ls-files | grep -E '^(\.venv/|models/.*\.pkl$|data/processed/)'
           ! git ls-files | grep -vE '^(requirements\.txt|docs/EXPLANATION_METHODOLOGY\.md|data/raw/(hour\.csv|Readme\.txt))$' | grep -E '(^[^/]+\.(png|jpg|jpeg|txt)$|^docs/[^/]+\.md$|^data/raw/)'

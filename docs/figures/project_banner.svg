@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="Bike-Share Demand Planner: Zero-Leakage 24-Hour-Ahead Forecasting &amp; Fleet Rebalancing">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1626" />
+      <stop offset="55%" stop-color="#102536" />
+      <stop offset="100%" stop-color="#0D3642" />
+    </linearGradient>
+    <linearGradient id="band-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#0D9488" stop-opacity="0.08" />
+    </linearGradient>
+    <linearGradient id="accent-line" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0D9488" />
+      <stop offset="60%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <filter id="glow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="3" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer card -->
+  <rect x="0" y="0" width="1200" height="260" rx="16" fill="url(#bg-grad)" />
+  <rect x="1" y="1" width="1198" height="258" rx="15" fill="none" stroke="#1E3A5F" stroke-width="1.5" />
+
+  <!-- Subtle architectural grid -->
+  <g stroke="#1E3A5F" stroke-width="1" opacity="0.28">
+    <line x1="0" y1="65" x2="1200" y2="65" />
+    <line x1="0" y1="130" x2="1200" y2="130" />
+    <line x1="0" y1="195" x2="1200" y2="195" />
+    <line x1="240" y1="0" x2="240" y2="260" />
+    <line x1="480" y1="0" x2="480" y2="260" />
+    <line x1="720" y1="0" x2="720" y2="260" />
+    <line x1="960" y1="0" x2="960" y2="260" />
+  </g>
+
+  <!-- Top accent bar -->
+  <rect x="48" y="28" width="84" height="3.5" rx="2" fill="url(#accent-line)" />
+
+  <!-- Left typography -->
+  <text x="48" y="54" fill="#5EEAD4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.6">
+    ZERO-LEAKAGE OPERATIONS FORECASTING &amp; EXPLAINABILITY
+  </text>
+
+  <text x="48" y="96" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="34" font-weight="800" letter-spacing="-0.4">
+    Bike-Share Demand Planner
+  </text>
+
+  <text x="48" y="128" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">
+    Daily (D-1) 23:00 Refit, Conformal Dispatch Buffers &amp; Deterministic TreeSHAP XAI
+  </text>
+
+  <!-- Verified KPI Pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">
+    <rect x="48" y="154" width="154" height="28" rx="6" fill="#0F293A" stroke="#1E4E68" stroke-width="1" />
+    <text x="125" y="172" text-anchor="middle" fill="#93C5FD">ORIGIN (D-1) 23:00</text>
+
+    <rect x="212" y="154" width="166" height="28" rx="6" fill="#0C3538" stroke="#0D9488" stroke-width="1" />
+    <text x="295" y="172" text-anchor="middle" fill="#5EEAD4">LGBM 31.18 MAE</text>
+
+    <rect x="388" y="154" width="144" height="28" rx="6" fill="#0F293A" stroke="#1E4E68" stroke-width="1" />
+    <text x="460" y="172" text-anchor="middle" fill="#E2E8F0">MAPIE 94.0%</text>
+
+    <rect x="542" y="154" width="174" height="28" rx="6" fill="#0F293A" stroke="#1E4E68" stroke-width="1" />
+    <text x="629" y="172" text-anchor="middle" fill="#E2E8F0">100% SHAP FIDELITY</text>
+  </g>
+
+  <!-- Tech stack footer line -->
+  <text x="48" y="216" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500">
+    Polars 1h Grid  •  Nixtla MLForecast  •  Optuna + Chronos-T5  •  $8,725 Net 28d ROI  •  22/22 CI Tests
+  </text>
+
+  <!-- Right Chart Panel: Forecast Origin & 24h CQR Envelope -->
+  <g transform="translate(756, 32)">
+    <rect x="0" y="0" width="400" height="196" rx="12" fill="#08121E" fill-opacity="0.82" stroke="#1E3A5F" stroke-width="1.2" />
+
+    <!-- Subtle inner baseline -->
+    <line x1="20" y1="164" x2="380" y2="164" stroke="#1E3A5F" stroke-width="1" />
+    <line x1="20" y1="112" x2="380" y2="112" stroke="#1E3A5F" stroke-width="0.8" stroke-dasharray="3 4" />
+    <line x1="20" y1="68" x2="380" y2="68" stroke="#1E3A5F" stroke-width="0.8" stroke-dasharray="3 4" />
+
+    <!-- Header labels -->
+    <text x="20" y="24" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600">
+      OBSERVED ≤ t₀
+    </text>
+    <text x="380" y="24" text-anchor="end" fill="#5EEAD4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600">
+      24H FORECAST + 90% CQR
+    </text>
+
+    <!-- Origin divider t0 at x=150 -->
+    <line x1="150" y1="34" x2="150" y2="176" stroke="#F59E0B" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.9" />
+    <rect x="118" y="176" width="64" height="15" rx="4" fill="#291E0B" stroke="#D97706" stroke-width="0.8" />
+    <text x="150" y="187" text-anchor="middle" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" font-weight="700">
+      t₀ 23:00
+    </text>
+
+    <!-- 90% MAPIE Conformal Band (strictly >= x=150) -->
+    <path d="M 150 132
+             C 175 130, 195 110, 212 80
+             C 228 54, 244 74, 260 90
+             C 278 106, 296 74, 316 52
+             C 334 36, 354 70, 380 112
+             L 380 144
+             C 354 114, 334 78, 316 92
+             C 296 112, 278 138, 260 124
+             C 244 110, 228 96, 212 118
+             C 195 140, 175 152, 150 150 Z"
+          fill="url(#band-grad)" />
+
+    <!-- Historical line (<= t0, x=24..150) -->
+    <path d="M 24 146 C 42 142, 58 100, 74 92 C 90 84, 104 112, 118 118 C 132 124, 140 138, 150 141"
+          fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" />
+    <circle cx="74" cy="92" r="3" fill="#94A3B8" />
+    <circle cx="150" cy="141" r="3.8" fill="#FBBF24" stroke="#08121E" stroke-width="1" />
+
+    <!-- Forecast median curve (>= t0, x=150..380) -->
+    <path d="M 150 141
+             C 175 141, 195 125, 212 99
+             C 228 74, 244 92, 260 107
+             C 278 122, 296 92, 316 70
+             C 334 54, 354 90, 380 128"
+          fill="none" stroke="url(#accent-line)" stroke-width="3" stroke-linecap="round" filter="url(#glow)" />
+
+    <!-- Peak dispatch markers -->
+    <circle cx="223" cy="86" r="4" fill="#2DD4BF" stroke="#08121E" stroke-width="1.2" />
+    <rect x="190" y="38" width="66" height="15" rx="4" fill="#0B1828" fill-opacity="0.9" stroke="#1E3A5F" stroke-width="0.7" />
+    <text x="223" y="49" text-anchor="middle" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" font-weight="600">
+      08:00 PEAK
+    </text>
+
+    <circle cx="322" cy="64" r="4.2" fill="#38BDF8" stroke="#08121E" stroke-width="1.2" />
+    <rect x="289" y="29" width="66" height="15" rx="4" fill="#0B1828" fill-opacity="0.9" stroke="#0E7490" stroke-width="0.7" />
+    <text x="322" y="40" text-anchor="middle" fill="#E0F2FE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.5" font-weight="700">
+      17:00 PEAK
+    </text>
+  </g>
+</svg>

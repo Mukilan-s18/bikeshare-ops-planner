@@ -768,6 +768,191 @@ if active_view == "Operations Planner":
                 st.plotly_chart(fig_drv, width="stretch")
 
     # --- LIVE WHAT-IF WEATHER STRESS TEST ---
+    st.divider()
+    st.markdown('<div class="section-kicker">Counterfactual Validation</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">Live What-If Weather Validation Lab</div>', unsafe_allow_html=True)
+    st.caption(
+        "Override tomorrow's forecasted temperature, weather conditions, or humidity to verify that "
+        "LightGBM, MAPIE conformal bounds, and TreeSHAP explanations respond consistently."
+    )
+
+    orig_temp_c = float(lgbm_day_df["temp"].mean()) * TEMP_SCALE_C
+    orig_ws = int(round(float(lgbm_day_df["weathersit"].median())))
+    orig_hum = float(lgbm_day_df["hum"].mean()) * HUM_SCALE_PCT
+
+    w1, w2, w3 = st.columns(3)
+    new_temp_c = w1.slider(
+        "Simulated Forecast Avg Temperature (°C)",
+        min_value=-2.0,
+        max_value=35.0,
+        value=round(orig_temp_c, 1),
+        step=0.5,
+        key=f"wi_temp_{selected_day}",
+    )
+    ws_keys = list(WEATHER_LABELS.keys())
+    new_ws = w2.selectbox(
+        "Simulated Forecast Weather Condition",
+        options=ws_keys,
+        index=ws_keys.index(orig_ws),
+        format_func=lambda k: WEATHER_LABELS[k],
+        key=f"wi_ws_{selected_day}",
+    )
+    new_hum_pct = w3.slider(
+        "Simulated Forecast Humidity (%)",
+        min_value=20,
+        max_value=100,
+        value=int(round(orig_hum)),
+        step=5,
+        key=f"wi_hum_{selected_day}",
+    )
+
+    what_if = run_what_if_lgbm(
+        fcst=assets["fcst"],
+        cqr_bundle=assets["cqr_bundle"],
+        xai_engine=assets["xai_engine"],
+        full_df=assets["full_df"],
+        day_sim_df=lgbm_day_df,
+        dteday=selected_day,
+        new_temp_c=new_temp_c,
+        new_weathersit=new_ws,
+        new_hum_pct=float(new_hum_pct),
+    )
+
+    wi_col1, wi_col2 = st.columns([1.55, 1.0], gap="large")
+    with wi_col1:
+        wi_df = what_if["df"]
+        wi_hrs = wi_df["hr"].to_list()
+        wi_labels = [format_hour_12h(h) for h in wi_hrs]
+        fig_wi = go.Figure()
+        fig_wi.add_trace(
+            go.Scatter(
+                x=lgbm_day_df["hr"].to_list(),
+                y=lgbm_day_df["y_pred"].to_list(),
+                customdata=[format_hour_12h(h) for h in lgbm_day_df["hr"].to_list()],
+                mode="lines",
+                name="Original Forecast (LightGBM)",
+                line=dict(color="#5d6b72", width=2.3, dash="dash"),
+                hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>Original</extra>",
+            )
+        )
+        fig_wi.add_trace(
+            go.Scatter(
+                x=wi_hrs,
+                y=wi_df["y_pred"].to_list(),
+                customdata=wi_labels,
+                mode="lines+markers",
+                name="What-If Adjusted Forecast",
+                line=dict(color="#b45309" if what_if["delta_total"] < 0 else "#0d7480", width=3),
+                hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>What-If</extra>",
+            )
+        )
+        fig_wi.update_layout(
+            title=dict(
+                text=f"Counterfactual Response for {selected_day}",
+                x=0.0,
+                xanchor="left",
+                y=0.97,
+                yanchor="top",
+            ),
+            xaxis=dict(
+                title="Hour of Day",
+                tickmode="array",
+                tickvals=[0, 3, 6, 9, 12, 15, 18, 21],
+                ticktext=["12 AM", "3 AM", "6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM"],
+                tickangle=0,
+            ),
+            yaxis_title="Predicted Rentals / Hr",
+            height=345,
+            margin=dict(l=48, r=20, t=86, b=48),
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font=dict(family="Manrope, sans-serif", color="#1f3038"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        )
+        fig_wi.update_xaxes(showgrid=True, gridcolor="#ecf0f2")
+        fig_wi.update_yaxes(showgrid=True, gridcolor="#ecf0f2")
+        st.plotly_chart(fig_wi, width="stretch")
+
+    with wi_col2:
+        st.metric(
+            "What-If Daily Demand (LightGBM)",
+            f"{int(round(what_if['new_total'])):,} bikes",
+            delta=f"{what_if['delta_total']:+.0f} ({what_if['pct_change']:+.1f}%)",
+        )
+        st.markdown(
+            f'<div class="surface-card"><p class="peak-copy">{_md_bold_to_html(what_if["what_if_text"])}</p></div>',
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            f"Updated Confidence: **{what_if['uncertainty']['confidence_score']}** • "
+            f"Recommended hub buffer: **{what_if['uncertainty']['recommended_buffer_bikes']} bikes**"
+        )
+
+    base_day_tot = int(round(float(assets["test_base"].filter(pl.col("dteday") == selected_day)["y_pred"].sum())))
+    chr_day_tot = int(round(float(assets["test_chronos"].filter(pl.col("dteday") == selected_day)["y_pred"].sum())))
+    sensitivity_df = pl.DataFrame(
+        [
+            {
+                "Model": "LightGBM (Champion)",
+                "Baseline Day Forecast": int(round(what_if["orig_total"])),
+                "What-If Adjusted Forecast": int(round(what_if["new_total"])),
+                "Weather Override Delta": f"{what_if['delta_total']:+.0f} ({what_if['pct_change']:+.1f}%)",
+                "Behavior Under Override": "Responds dynamically via weather covariates & TreeSHAP",
+            },
+            {
+                "Model": "Amazon Chronos-T5-Mini",
+                "Baseline Day Forecast": chr_day_tot,
+                "What-If Adjusted Forecast": chr_day_tot,
+                "Weather Override Delta": "0 (0.0%)",
+                "Behavior Under Override": "Unchanged — univariate 504h context ignores weather",
+            },
+            {
+                "Model": "Seasonal Naive (Baseline)",
+                "Baseline Day Forecast": base_day_tot,
+                "What-If Adjusted Forecast": base_day_tot,
+                "Weather Override Delta": "0 (0.0%)",
+                "Behavior Under Override": "Unchanged — repeats same hour 7 days ago",
+            },
+        ]
+    )
+    st.markdown("**Cross-Model Sensitivity to This Weather Override**")
+    st.dataframe(sensitivity_df.to_pandas(), width="stretch", hide_index=True)
+
+    with st.expander("28-Day Operations Risk Radar (Confidence & Hub Buffer Horizon)", expanded=False):
+        radar_colors = [
+            "#b45309" if c == "Low" else ("#0d7480" if c == "Medium" else "#047857")
+            for c in daily_summary["confidence_score"].to_list()
+        ]
+        fig_radar = go.Figure(
+            go.Bar(
+                x=daily_summary["dteday"].to_list(),
+                y=[round(v) for v in daily_summary["lgbm_total"].to_list()],
+                marker_color=radar_colors,
+                text=[
+                    f"{c}<br>+{b} buf"
+                    for c, b in zip(
+                        daily_summary["confidence_score"].to_list(),
+                        daily_summary["recommended_buffer_bikes"].to_list(),
+                    )
+                ],
+                hovertemplate=(
+                    "<b>%{x}</b><br>Expected Demand: %{y:,} bikes<br>"
+                    "Confidence & Buffer: %{text}<extra></extra>"
+                ),
+            )
+        )
+        fig_radar.update_layout(
+            title="28-Day Dispatch Horizon (Emerald = High Conf, Teal = Medium, Amber = Low Conf Advisory)",
+            xaxis_title="Forecast Date",
+            yaxis_title="Expected Daily Rentals",
+            height=300,
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font=dict(family="Manrope, sans-serif", color="#1f3038"),
+            margin=dict(l=20, r=20, t=42, b=20),
+        )
+        st.plotly_chart(fig_radar, width="stretch")
+
 
 elif active_view == "Model Benchmark & ROI":
     st.info("Loading benchmark view.")

@@ -752,6 +752,7 @@ def validate_explanation_faithfulness(
     full_df: pl.DataFrame,
     test_lgbm_df: pl.DataFrame,
     test_dtedays: List[str],
+    daily_fcsts: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Empirically verify SHAP additivity and counterfactual faithfulness across all 28 test days."""
     # 1. Exact TreeSHAP Additivity check
@@ -773,6 +774,12 @@ def validate_explanation_faithfulness(
     weather_deltas: List[float] = []
 
     for dteday in test_dtedays:
+        day_fcst = daily_fcsts[dteday] if daily_fcsts and dteday in daily_fcsts else fcst
+        day_xai = (
+            ExplainabilityEngine(day_fcst.models_["lgbm"], xai_engine.feature_names)
+            if daily_fcsts and dteday in daily_fcsts
+            else xai_engine
+        )
         day_start = datetime.strptime(dteday, "%Y-%m-%d")
         hist_df = to_mlforecast_df(full_df.filter(pl.col("ds") < day_start), include_target=True)
         day_orig = test_lgbm_df.filter(pl.col("dteday") == dteday).sort("ds")
@@ -783,7 +790,7 @@ def validate_explanation_faithfulness(
             (pl.col("atemp") + (8.0 / 50.0)).clip(0.0, 1.0).alias("atemp"),
         )
         captured_w: List[pl.DataFrame] = []
-        preds_w = fcst.predict(
+        preds_w = day_fcst.predict(
             h=warmer_day.height,
             new_df=hist_df,
             X_df=to_mlforecast_df(warmer_day, include_target=False),
@@ -792,7 +799,7 @@ def validate_explanation_faithfulness(
         feats_w = pl.concat(captured_w).with_columns(
             warmer_day["ds"].alias("ds"), warmer_day["dteday"].alias("dteday")
         )
-        shap_w = xai_engine.compute_shap_table(feats_w)
+        shap_w = day_xai.compute_shap_table(feats_w)
 
         actual_delta = float(np.clip(preds_w["lgbm"].to_numpy(), 0.0, None).sum() - day_orig["y_pred"].sum())
         shap_delta = float(shap_w["shap_grp_temperature"].sum() - day_orig["shap_grp_temperature"].sum())
@@ -805,7 +812,7 @@ def validate_explanation_faithfulness(
         if int(day_orig["weathersit"].median()) <= 2:
             weather_checks += 1
             rain_day = day_orig.with_columns(pl.lit(3).cast(pl.Int64).alias("weathersit"))
-            preds_r = fcst.predict(
+            preds_r = day_fcst.predict(
                 h=rain_day.height,
                 new_df=hist_df,
                 X_df=to_mlforecast_df(rain_day, include_target=False),

@@ -291,6 +291,10 @@ def load_runtime_assets():
     metadata = load_json("pipeline_metadata.json")
     faithfulness = load_json("faithfulness_check.json")
     fcst = load_pickle("lgbm_mlforecast.pkl")
+    try:
+        daily_fcsts = load_pickle("lgbm_daily_fcsts.pkl")
+    except FileNotFoundError:
+        daily_fcsts = {}
     cqr_bundle = load_pickle("mapie_conformal.pkl")
     xai_engine = ExplainabilityEngine(
         lgbm_model=fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names
@@ -308,6 +312,7 @@ def load_runtime_assets():
         "metadata": metadata,
         "faithfulness": faithfulness,
         "fcst": fcst,
+        "daily_fcsts": daily_fcsts,
         "cqr_bundle": cqr_bundle,
         "xai_engine": xai_engine,
     }
@@ -655,8 +660,9 @@ if active_view == "Operations Planner":
             unsafe_allow_html=True,
         )
 
+        day_fcst = assets["daily_fcsts"].get(selected_day, assets["fcst"])
         err_diag = diagnose_forecast_error(
-            fcst=assets["fcst"],
+            fcst=day_fcst,
             full_df=assets["full_df"],
             day_df=day_df,
             dteday=selected_day,
@@ -828,10 +834,19 @@ if active_view == "Operations Planner":
         key=f"wi_hum_{selected_day}",
     )
 
+    day_fcst = assets["daily_fcsts"].get(selected_day, assets["fcst"])
+    day_xai = (
+        ExplainabilityEngine(
+            lgbm_model=day_fcst.models_["lgbm"],
+            feature_names=assets["cqr_bundle"].feature_names,
+        )
+        if selected_day in assets["daily_fcsts"]
+        else assets["xai_engine"]
+    )
     what_if = run_what_if_lgbm(
-        fcst=assets["fcst"],
+        fcst=day_fcst,
         cqr_bundle=assets["cqr_bundle"],
-        xai_engine=assets["xai_engine"],
+        xai_engine=day_xai,
         full_df=assets["full_df"],
         day_sim_df=lgbm_day_df,
         dteday=selected_day,
@@ -1026,13 +1041,18 @@ elif active_view == "Model Benchmark & ROI":
         chr_r = comparison_df.filter(pl.col("model_key") == "chronos").to_dicts()[0]
         mae_impr_pct = 100.0 * (base_r["mae"] - lgbm_r["mae"]) / max(1e-6, base_r["mae"])
         speed_ratio = chr_r["runtime_sec"] / max(1e-6, lgbm_r["runtime_sec"])
+        speed_note = (
+            f"**{speed_ratio:.1f}× Faster Execution:** Runs full training + 28-day rolling forecast in **{lgbm_r['runtime_sec']:.2f}s** vs. {chr_r['runtime_sec']:.2f}s for Chronos."
+            if speed_ratio >= 1.5
+            else f"**Fast Daily (D-1) Refit:** Runs 28 independent daily retrains + rolling forecasts in **{lgbm_r['runtime_sec']:.2f}s** total (~{lgbm_r['runtime_sec']/28:.2f}s/day) vs. {chr_r['runtime_sec']:.2f}s for Chronos."
+        )
         st.markdown("### Selection Rationale: Optuna LightGBM")
         st.markdown(
             f"- **Lowest Test Error:** Achieves **{lgbm_r['mae']:.2f} MAE** and **{lgbm_r['r2']:.4f} R²**, "
             f"reducing error by **{mae_impr_pct:.1f}%** vs. Seasonal Naive and outperforming Chronos-T5-Mini.\n"
-            f"- **{speed_ratio:.1f}× Faster Execution:** Runs full training + 28-day rolling forecast in **{lgbm_r['runtime_sec']:.2f}s** vs. {chr_r['runtime_sec']:.2f}s for Chronos.\n"
+            f"- {speed_note}\n"
             "- **Weather & Holiday Sensitivity:** Directly uses forecasted temperature, precipitation, and holidays for What-If overrides.\n"
-            "- **Exact TreeSHAP Fidelity:** Produces additive, zero-hallucination attributions in milliseconds."
+            "- **Exact TreeSHAP Fidelity:** Produces additive, zero-hallucination attributions per daily model in milliseconds."
         )
 
     st.divider()

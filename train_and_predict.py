@@ -22,10 +22,9 @@ from src.data_pipeline import (
 from src.evaluation import save_json, save_parquet, save_pickle
 from src.explainability import ExplainabilityEngine, validate_explanation_faithfulness
 from src.forecasters import (
-    build_mlforecast,
     build_optuna_champion_spec,
     compute_metrics,
-    fit_mlforecast_with_spec,
+    rolling_daily_refit_lgbm,
     rolling_mlforecast_predict,
     run_chronos_rolling,
     run_optuna_study,
@@ -78,25 +77,18 @@ def main() -> None:
         f"history_days={champion_spec.history_days or 'full'}"
     )
 
-    print("[4/7] Training Champion LightGBM (Nixtla MLForecast) + MAPIE Conformal Calibration...")
+    print("[4/7] Training Champion LightGBM (Daily (D-1) 23:00 Refit) + MAPIE Conformal Calibration...")
     t_lgbm_0 = time.perf_counter()
-    train_champion_df = pre_test_df
-    if champion_spec.history_days is not None:
-        train_champion_df = pre_test_df.filter(
-            pl.col("ds") >= (test_start_ds - timedelta(days=champion_spec.history_days))
-        )
-    fcst = build_mlforecast(champion_spec)
-    fit_mlforecast_with_spec(fcst, train_champion_df, champion_spec)
-
-    lgbm_preds_df, lgbm_feats_df = rolling_mlforecast_predict(
-        fcst=fcst,
+    lgbm_preds_df, lgbm_feats_df, daily_fcsts = rolling_daily_refit_lgbm(
         full_df=full_df,
         future_weather_df=test_sim_df,
         target_dtedays=test_dtedays,
+        spec=champion_spec,
         capture_features=True,
     )
     assert lgbm_feats_df is not None
     lgbm_elapsed = time.perf_counter() - t_lgbm_0
+    fcst = daily_fcsts[test_dtedays[-1]]
 
     cqr_bundle = fit_and_conformalize_cqr(
         pre_test_df=pre_test_df, spec=champion_spec, cal_days=CAL_DAYS
@@ -106,12 +98,19 @@ def main() -> None:
         cqr_bundle, X_test_mat, lgbm_preds_df["y_pred"].to_numpy()
     )
 
-    print("[5/7] Computing exact TreeSHAP explanations & validating faithfulness...")
-    lgbm_estimator = fcst.models_["lgbm"]
+    print("[5/7] Computing exact per-day TreeSHAP explanations & validating faithfulness...")
+    shap_chunks: List[pl.DataFrame] = []
+    for dteday in test_dtedays:
+        day_fcst = daily_fcsts[dteday]
+        day_feats = lgbm_feats_df.filter(pl.col("dteday") == dteday).sort("ds")
+        day_xai = ExplainabilityEngine(
+            lgbm_model=day_fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names
+        )
+        shap_chunks.append(day_xai.compute_shap_table(day_feats))
+    shap_df = pl.concat(shap_chunks).sort("ds")
     xai_engine = ExplainabilityEngine(
-        lgbm_model=lgbm_estimator, feature_names=cqr_bundle.feature_names
+        lgbm_model=fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names
     )
-    shap_df = xai_engine.compute_shap_table(lgbm_feats_df)
 
     lgbm_full_test = (
         test_sim_df.join(lgbm_preds_df.drop(["unique_id", "dteday"]), on="ds", how="inner")
@@ -129,6 +128,7 @@ def main() -> None:
         full_df=full_df,
         test_lgbm_df=lgbm_full_test,
         test_dtedays=test_dtedays,
+        daily_fcsts=daily_fcsts,
     )
     print("    -> Faithfulness validation:", faithfulness)
 
@@ -160,13 +160,17 @@ def main() -> None:
     )
 
     # Post-hoc Weather Robustness Audit: compare Oracle realized weather vs Simulated 11:59 PM forecast
-    oracle_preds_df, _ = rolling_mlforecast_predict(
-        fcst=fcst,
-        full_df=full_df,
-        future_weather_df=test_actual_df,
-        target_dtedays=test_dtedays,
-        capture_features=False,
-    )
+    oracle_chunks = [
+        rolling_mlforecast_predict(
+            fcst=daily_fcsts[dteday],
+            full_df=full_df,
+            future_weather_df=test_actual_df,
+            target_dtedays=[dteday],
+            capture_features=False,
+        )[0]
+        for dteday in test_dtedays
+    ]
+    oracle_preds_df = pl.concat(oracle_chunks).sort("ds")
     obs_oracle = oracle_preds_df.join(
         test_actual_df.select(["ds", "y", "is_observed"]), on="ds", how="inner"
     ).filter(pl.col("is_observed"))
@@ -309,6 +313,7 @@ def main() -> None:
     save_parquet(operations_df, "operations_impact.parquet")
 
     save_pickle(fcst, "lgbm_mlforecast.pkl")
+    save_pickle(daily_fcsts, "lgbm_daily_fcsts.pkl")
     save_pickle(cqr_bundle, "mapie_conformal.pkl")
 
     best_optuna = optuna_df.sort(["val_mae", "val_rmse"]).row(0, named=True)

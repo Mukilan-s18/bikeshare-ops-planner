@@ -141,6 +141,50 @@ def rolling_mlforecast_predict(
     return all_preds, all_feats
 
 
+def rolling_daily_refit_lgbm(
+    full_df: pl.DataFrame,
+    future_weather_df: pl.DataFrame,
+    target_dtedays: List[str],
+    spec: ModelSpec = CHAMPION_SPEC,
+    capture_features: bool = True,
+) -> Tuple[pl.DataFrame, Optional[pl.DataFrame], Dict[str, MLForecast]]:
+    """Run zero-leakage daily expanding refit at (D-1) 23:00 before predicting day D.
+
+    For each target day D, trains exclusively on observations strictly prior to D 00:00,
+    predicts the next 24 hours using forecasted weather covariates, and retains the per-day
+    fitted estimator so TreeSHAP and counterfactual What-If inference stay exact per day.
+    """
+    pred_chunks: List[pl.DataFrame] = []
+    feat_chunks: List[pl.DataFrame] = []
+    daily_fcsts: Dict[str, MLForecast] = {}
+
+    for dteday in target_dtedays:
+        day_start = datetime.strptime(dteday, "%Y-%m-%d")
+        train_df = full_df.filter(pl.col("ds") < day_start)
+        if spec.history_days is not None:
+            train_df = train_df.filter(
+                pl.col("ds") >= (day_start - timedelta(days=spec.history_days))
+            )
+
+        fcst_day = build_mlforecast(spec)
+        fit_mlforecast_with_spec(fcst_day, train_df, spec)
+        preds_d, feats_d = rolling_mlforecast_predict(
+            fcst=fcst_day,
+            full_df=full_df,
+            future_weather_df=future_weather_df,
+            target_dtedays=[dteday],
+            capture_features=capture_features,
+        )
+        pred_chunks.append(preds_d)
+        if feats_d is not None:
+            feat_chunks.append(feats_d)
+        daily_fcsts[dteday] = fcst_day
+
+    all_preds = pl.concat(pred_chunks).sort("ds")
+    all_feats = pl.concat(feat_chunks).sort("ds") if feat_chunks else None
+    return all_preds, all_feats, daily_fcsts
+
+
 def run_seasonal_naive(
     full_df: pl.DataFrame, target_dtedays: List[str]
 ) -> pl.DataFrame:
@@ -523,6 +567,7 @@ def run_optuna_study(
                 "learning_rate": learning_rate,
                 "num_leaves": num_leaves,
             },
+            use_recency_weights=CHAMPION_SPEC.use_recency_weights,
         )
         fcst = build_mlforecast(spec)
         fit_mlforecast_with_spec(fcst, train_slice, spec)

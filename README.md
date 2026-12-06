@@ -149,11 +149,12 @@ flowchart LR
 │   ├── explainability.py           # Deterministic SHAP/Baseline/Chronos XAI, What-If & error diagnosis
 │   └── evaluation.py               # Parquet / JSON / Pickle artifact helpers
 └── tests/
-    ├── test_zero_leakage.py        # Leakage & temporal alignment tests
-    ├── test_explainability.py      # SHAP additivity, counterfactual monotonicity, plain-language tests
-    ├── test_operations.py          # Operational dispatch ROI & stockout reduction tests
-    ├── test_ui_and_pipeline.py     # Streamlit AppTest & pipeline artifact integration tests
-    └── test_uncertainty.py         # Conformal interval ordering & advisory trigger tests
+    ├── test_zero_leakage.py               # Leakage & temporal alignment tests
+    ├── test_model_leakage_invariance.py   # Future target & weather mutation invariance (LGBM/Chronos)
+    ├── test_explainability.py             # SHAP additivity, counterfactual monotonicity, plain-language tests
+    ├── test_operations.py                 # Operational dispatch ROI & stockout reduction tests
+    ├── test_ui_and_pipeline.py            # Streamlit AppTest & pipeline artifact integration tests
+    └── test_uncertainty.py                # Conformal interval ordering & advisory trigger tests
 ```
 
 ---

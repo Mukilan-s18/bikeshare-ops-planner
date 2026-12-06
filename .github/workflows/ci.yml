@@ -77,4 +77,5 @@ jobs:
       - name: Run complete pytest suite (22 tests incl. mutation invariance & AppTest)
         env:
           OMP_NUM_THREADS: "1"
+          HF_HUB_DISABLE_XET: "1"
         run: pytest -v

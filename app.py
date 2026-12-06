@@ -623,6 +623,151 @@ if active_view == "Operations Planner":
     fig.update_yaxes(showgrid=True, gridcolor="#ecf0f2")
     st.plotly_chart(fig, width="stretch")
 
+    # --- DAY EXPLANATION & SHIFT DISPATCH SCHEDULE ---
+    col_exp, col_rec = st.columns([1.3, 1.0], gap="large")
+    with col_exp:
+        st.markdown('<div class="section-kicker">Model Attribution</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-heading">Day-Level Explanation</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="surface-card"><p class="peak-copy">{_md_bold_to_html(explanation["day_explanation"])}</p></div>',
+            unsafe_allow_html=True,
+        )
+
+        err_diag = diagnose_forecast_error(
+            fcst=assets["fcst"],
+            full_df=assets["full_df"],
+            day_df=day_df,
+            dteday=selected_day,
+            model_key=model_key,
+        )
+        diag_expanded = ("Low" in unc["confidence_score"]) or (abs(err_diag["total_error_bikes"]) >= 450)
+        with st.expander("Post-Hoc Forecast Error & Failure Diagnosis", expanded=diag_expanded):
+            d1, d2, d3 = st.columns(3)
+            d1.metric("Daily Forecast Error", f"{err_diag['total_error_bikes']:+.0f} bikes")
+            d2.metric("Weather Miss Impact", f"{err_diag['weather_miss_bikes']:+.0f} bikes")
+            d3.metric("Largest Miss Hour", err_diag["worst_hour"])
+            st.markdown(err_diag["diagnosis_text"])
+
+    with col_rec:
+        st.markdown('<div class="section-kicker">Fleet Operations</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-heading">Rebalancing Action Plan</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="action-panel">{_md_bold_to_html(explanation["operator_recommendation"])}</div>',
+            unsafe_allow_html=True,
+        )
+        dispatch_rows = build_dispatch_schedule(
+            peak_cards=explanation["peak_explanations"],
+            day_rows=day_df,
+            buffer_bikes=unc.get("recommended_buffer_bikes", 0),
+        )
+        if dispatch_rows:
+            st.dataframe(pl.DataFrame(dispatch_rows).to_pandas(), width="stretch", hide_index=True)
+
+        export_df = day_df.select(
+            [
+                pl.col("dteday").alias("date"),
+                pl.col("hr").alias("hour"),
+                pl.col("y_pred").round(1).alias("predicted_rentals"),
+                pl.col("y").alias("actual_rentals"),
+                (pl.col("temp") * TEMP_SCALE_C).round(1).alias("forecast_temp_c"),
+                pl.col("weathersit").alias("forecast_weather_code"),
+            ]
+        )
+        if "ci_lower" in day_df.columns:
+            export_df = export_df.with_columns(
+                day_df["ci_lower"].round(1).alias("conformal_90_lower"),
+                day_df["ci_upper"].round(1).alias("conformal_90_upper"),
+            )
+        st.download_button(
+            label="Export Hourly Forecast & Dispatch CSV",
+            data=export_df.write_csv(),
+            file_name=f"dispatch_plan_{selected_day}_{model_key}.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+
+    # --- PEAK HOURS PANEL ---
+    st.markdown('<div class="section-kicker">Peak Breakdown</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">Top 3 Peak Hours — Why Demand Spikes</div>', unsafe_allow_html=True)
+    p_cols = st.columns(3, gap="medium")
+    for idx, card in enumerate(top3_cards):
+        band_text = (
+            f"Conformal 90% Range: {card['ci_lower']}–{card['ci_upper']} bikes"
+            if model_key == "lgbm"
+            else (
+                f"Chronos 80% Range: {card['ci_lower']}–{card['ci_upper']} bikes"
+                if model_key == "chronos"
+                else "Carry-forward from 7 days prior"
+            )
+        )
+        with p_cols[idx]:
+            st.markdown(
+                f"""
+                <div class="surface-card">
+                  <div class="peak-rank">Peak #{idx+1} • {card['hour_label']}</div>
+                  <div class="peak-metric">{card['expected_rentals']:,} bikes/hr</div>
+                  <div class="peak-band">{band_text}</div>
+                  <p class="peak-copy">{_md_bold_to_html(card['explanation'])}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.markdown("**Top 3 Peak Hours Summary Table**")
+    peak_table = pl.DataFrame(
+        [
+            {
+                "Rank": f"#{i+1}",
+                "Hour": c["hour_label"],
+                "Expected Rentals": c["expected_rentals"],
+                "Lower Bound": c["ci_lower"],
+                "Upper Bound": c["ci_upper"],
+            }
+            for i, c in enumerate(top3_cards)
+        ]
+    )
+    st.dataframe(peak_table.to_pandas(), width="stretch", hide_index=True)
+
+    if model_key == "lgbm":
+        st.markdown("**TreeSHAP Attribution Breakdown (Mathematically Exact Decomposition)**")
+        drv_col_left, drv_col_right = st.columns(2, gap="large")
+        for col_target, title_lbl, drv_dict in [
+            (drv_col_left, "Day Total Net Impact (24 Hours)", explanation["driver_totals"]),
+            (drv_col_right, f"Peak #1 Hour Impact ({top3_cards[0]['hour_label']})", top3_cards[0]["top_drivers"]),
+        ]:
+            drv_df = pl.DataFrame(
+                [
+                    {
+                        "Operational Driver": FEATURE_GROUP_LABELS[k].title(),
+                        "Rental Impact": round(v, 1),
+                    }
+                    for k, v in drv_dict.items()
+                ]
+            ).sort("Rental Impact", descending=False)
+            fig_drv = go.Figure(
+                go.Bar(
+                    x=drv_df["Rental Impact"].to_list(),
+                    y=drv_df["Operational Driver"].to_list(),
+                    orientation="h",
+                    marker_color=[
+                        "#0d7480" if val >= 0 else "#b45309"
+                        for val in drv_df["Rental Impact"].to_list()
+                    ],
+                )
+            )
+            fig_drv.update_layout(
+                title=dict(text=title_lbl, x=0.0, xanchor="left"),
+                xaxis_title="Bikes vs. Baseline",
+                height=310,
+                margin=dict(l=20, r=20, t=44, b=36),
+                paper_bgcolor="#ffffff",
+                plot_bgcolor="#ffffff",
+                font=dict(family="Manrope, sans-serif", color="#1f3038"),
+            )
+            with col_target:
+                st.plotly_chart(fig_drv, width="stretch")
+
+    # --- LIVE WHAT-IF WEATHER STRESS TEST ---
 
 elif active_view == "Model Benchmark & ROI":
     st.info("Loading benchmark view.")

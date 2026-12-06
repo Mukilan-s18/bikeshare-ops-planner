@@ -29,7 +29,7 @@ We validate faithfulness in two ways (`validate_explanation_faithfulness` + inte
 
 ## 4. Known Limitations
 
-- **Censored Demand (Stockout Bias):** UCI `hour.csv` records *completed* rentals rather than attempted trips turned away by empty docks. Staging adaptive MAPIE hub buffers mitigates stockout risk during peak waves.
-- **Seasonal & Temporal Distribution Shift:** The held-out December 2012 period is colder and contains year-end holidays that occur rarely in training history; conformal calibration reflects this via widened intervals on rare holiday/storm combinations.
+- **Censored Demand & City-Wide Scope:** UCI `hour.csv` records *completed* city-wide aggregate rentals rather than station-level dock counts or unfulfilled demand. Staging adaptive MAPIE hub buffers mitigates stockout risk during peak waves, though real-time per-station routing requires dock-level telemetry.
+- **Temporal Distribution Shift & Missing Hours:** The held-out December 2012 period (`28` days = `672` hourly slots, with `670` observed rows due to `2` genuine missing UCI hours on `2012-12-24` and `2012-12-25`) is colder and includes year-end holidays underrepresented in history. Continuous `1h` Polars grid alignment preserves exact `24h`/`168h` lags while scoring strictly on observed hours, and MAPIE intervals widen accordingly on rare holiday/storm combinations.
 - **Correlated Exogenous Covariates:** TreeSHAP distributes credit between correlated weather inputs (e.g., temperature and season/month); grouping into domain concepts mitigates split-credit confusion for operators.
 - **Weather Forecast Horizon Coupling:** Simulated forecast noise uses independent per-day blocks; operational deployment should ingest real NWP hourly forecast ensembles (e.g., NOAA/ECMWF) at 11:59 PM.

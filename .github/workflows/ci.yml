@@ -54,7 +54,7 @@ jobs:
           ! git ls-files | grep -vE '^(requirements\.txt|docs/EXPLANATION_METHODOLOGY\.md|data/raw/(hour\.csv|Readme\.txt))$' | grep -E '(^[^/]+\.(png|jpg|jpeg|txt)$|^docs/[^/]+\.md$|^data/raw/)'
 
   pipeline-and-full-suite:
-    name: Full CPU Pipeline & 13-Test Suite
+    name: Full CPU Pipeline & 19-Test Suite
     runs-on: ubuntu-latest
     needs: [lint, zero-leakage-tests, docs-and-repo-hygiene]
     steps:
@@ -73,7 +73,7 @@ jobs:
           OMP_NUM_THREADS: "1"
           HF_HUB_DISABLE_XET: "1"
         run: python pipeline.py
-      - name: Run complete pytest suite (13 tests incl. Streamlit AppTest)
+      - name: Run complete pytest suite (19 tests incl. Streamlit AppTest)
         env:
           OMP_NUM_THREADS: "1"
         run: pytest -v

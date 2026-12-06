@@ -15,7 +15,7 @@ An operator-centric, zero-leakage hourly bike-share demand forecasting and fleet
 
 | Pillar | Implementation | Verified Result (28-Day Held-Out Test) |
 | :--- | :--- | :--- |
-| **Champion Model** | Optuna-tuned LightGBM inside Nixtla `MLForecast` | **37.13 MAE** • **61.30 RMSE** • **0.8554 R²** (**0.72s** CPU) |
+| **Champion Model** | Optuna-tuned LightGBM inside Nixtla `MLForecast` | **37.13 MAE** • **61.30 RMSE** • **0.8554 R²** (**0.74s** CPU) |
 | **Pretrained Benchmark** | Zero-shot `amazon/chronos-t5-mini` (504h context) | **39.14 MAE** • **0.8215 R²** (**9.09s** CPU) |
 | **Baseline** | Seasonal Naive (same hour 7 days prior) | **62.88 MAE** • **110.18 RMSE** • **0.5327 R²** |
 | **Weather Noise Robustness** | Simulated 11:59 PM forecast ($\pm 2^\circ\text{C}$ + sky error) | Only **+0.84 MAE** vs. Oracle Weather (**36.29 MAE**) |
@@ -60,6 +60,32 @@ flowchart LR
 
 ### TreeSHAP Driver Attribution & 4-Dimension Validation Tuning
 ![TreeSHAP Drivers and Tuning](docs/figures/03_shap_drivers_and_tuning.png)
+
+---
+
+## Interactive Dashboard Views (Frost & Slate UI)
+
+| Operations Planner (Normal Day) | Uncertainty Protocol (Rain Storm Advisory) |
+| :---: | :---: |
+| ![Operations Planner UI](docs/figures/04_ui_operations_planner.png) | ![Storm Advisory UI](docs/figures/05_ui_storm_advisory.png) |
+
+| 28-Day Model Benchmark & Fleet ROI | Methodology, Faithfulness & Zero-Leakage Audit |
+| :---: | :---: |
+| ![Model Benchmark UI](docs/figures/06_ui_benchmark_roi.png) | ![Methodology & Audit UI](docs/figures/07_ui_methodology_audit.png) |
+
+---
+
+## Requirements Traceability & Engineering Scope
+
+| Requirement | Implementation | Verified Evidence |
+| :--- | :--- | :--- |
+| **3+ Distinct Forecasting Models** | Seasonal Naive (`168h`), Optuna `LightGBM` (`MLForecast`), Zero-Shot `amazon/chronos-t5-mini` | `model_comparison.parquet` (`37.13` vs `39.14` vs `62.88` MAE) |
+| **Rolling 24h Holdout Forecasts** | Daily `(D-1) 23:00` origin across all `28` test days (`672` slots, `670` observed) | `test_zero_leakage.py`, `test_ui_and_pipeline.py` |
+| **Legitimate Forecast Inputs Only** | Drop `casual`/`registered`/`cnt`/`instant`; simulate `±2°C` + `8%` sky noise | `weather_robustness`: `+0.84` MAE noise delta |
+| **Hyperparameter Tuning (`3+` settings)** | `12` structured ablations (`4` dims) + `10`-trial Optuna TPE study (`history`, `depth`, `lr`, `leaves`) | `tuning_results.parquet`, `optuna_trials.parquet` |
+| **Deterministic Faithful XAI** | Exact `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `96.4%` temp & `100%` rain fidelity (`19` pytest tests) |
+| **Honest Uncertainty & Operations ROI** | MAPIE `CQR` (`91.19%` 28d coverage), Low-Confidence advisories, buffer staging | `-84.0%` unmet peak rides (`$9,567.98` net 28d savings) |
+| **CPU Runtime Budget (`< 600s`)** | Polars 1h grid + ablations + Optuna + MAPIE + Chronos + XAI + audit | **`36.91s`** total end-to-end CPU runtime |
 
 ---
 

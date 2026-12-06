@@ -21,6 +21,23 @@ from src.config import (
     WIND_NOISE_STD,
 )
 
+REQUIRED_UCI_COLUMNS = (
+    "dteday",
+    "hr",
+    "season",
+    "yr",
+    "mnth",
+    "holiday",
+    "weekday",
+    "workingday",
+    "weathersit",
+    "temp",
+    "atemp",
+    "hum",
+    "windspeed",
+    "cnt",
+)
+
 
 def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
     """Load raw UCI hour.csv using Polars, drop target-leaking columns, and align onto a strict 1h grid.
@@ -31,8 +48,14 @@ def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
     """
     path = csv_path or str(RAW_HOUR_CSV)
     raw = pl.read_csv(path)
+    missing_cols = [c for c in REQUIRED_UCI_COLUMNS if c not in raw.columns]
+    if missing_cols:
+        raise ValueError(f"Missing required UCI columns: {', '.join(missing_cols)}")
+    if raw.height == 0:
+        raise ValueError("Input CSV dataset is empty; expected hourly observations.")
 
     # Parse exact hourly timestamp and drop target-leaking columns immediately
+    leak_cols = [c for c in ("instant", "casual", "registered", "cnt") if c in raw.columns]
     parsed = (
         raw.with_columns(
             (
@@ -43,7 +66,7 @@ def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
             pl.col("cnt").cast(pl.Float64).alias("y"),
             pl.lit(True).alias("is_observed"),
         )
-        .drop(["instant", "casual", "registered", "cnt"])
+        .drop(leak_cols)
         .sort("ds")
     )
 
@@ -161,7 +184,13 @@ def get_train_test_split_dates(
     df: pl.DataFrame, test_days: int = TEST_DAYS
 ) -> Tuple[datetime, datetime, list[str]]:
     """Return (test_start_ds, test_end_ds, sorted_test_dteday_list) for the final N days."""
+    if test_days < 1:
+        raise ValueError(f"test_days must be >= 1, got {test_days}")
     unique_days = df["dteday"].unique().sort().to_list()
+    if len(unique_days) < test_days:
+        raise ValueError(
+            f"Requested test_days={test_days}, but dataset only has {len(unique_days)} unique days."
+        )
     test_dtedays = unique_days[-test_days:]
     test_start_ds = datetime.strptime(test_dtedays[0], "%Y-%m-%d")
     test_end_ds = datetime.strptime(test_dtedays[-1], "%Y-%m-%d") + timedelta(hours=23)

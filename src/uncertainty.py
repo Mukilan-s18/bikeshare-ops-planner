@@ -150,6 +150,8 @@ def assess_day_uncertainty(
     ratio_threshold: float = UNCERTAINTY_RATIO_THRESHOLD,
 ) -> Dict[str, Any]:
     """Evaluate day-level conformal uncertainty and trigger Operator Advisory when warranted."""
+    if day_df.height == 0:
+        raise ValueError("day_df must contain at least 1 hourly prediction row.")
     widths = (day_df["ci_upper"] - day_df["ci_lower"]).to_numpy()
     mean_width = float(np.mean(widths))
     peak_idx = int(np.argmax(day_df["y_pred"].to_numpy()))

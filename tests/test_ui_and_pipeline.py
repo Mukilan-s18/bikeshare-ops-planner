@@ -1,4 +1,4 @@
-"""Integration and Streamlit UI regression tests."""
+"""Integration and Streamlit UI regression tests across all dashboard views."""
 
 from pathlib import Path
 
@@ -10,7 +10,7 @@ from src.evaluation import load_json, load_parquet
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 
 
-def test_model_comparison_and_runtime_budget() -> None:
+def test_model_comparison_weather_robustness_and_runtime_budget() -> None:
     comp = load_parquet("model_comparison.parquet")
     meta = load_json("pipeline_metadata.json")
 
@@ -18,9 +18,14 @@ def test_model_comparison_and_runtime_budget() -> None:
     assert set(comp["model_key"].to_list()) == {"lgbm", "chronos", "baseline"}
 
     lgbm_mae = float(comp.filter(pl.col("model_key") == "lgbm")["mae"][0])
+    chronos_mae = float(comp.filter(pl.col("model_key") == "chronos")["mae"][0])
     base_mae = float(comp.filter(pl.col("model_key") == "baseline")["mae"][0])
-    assert lgbm_mae < base_mae
+    assert lgbm_mae < chronos_mae < base_mae
     assert meta["total_pipeline_runtime_sec"] < 600.0
+
+    wr = meta["weather_robustness"]
+    assert wr["oracle_mae"] <= wr["simulated_mae"]
+    assert wr["mae_delta_under_noise"] < 3.0
 
 
 def test_tuning_dimensions_and_optuna_champion_metadata() -> None:
@@ -41,6 +46,7 @@ def test_streamlit_dashboard_end_to_end_flows() -> None:
     assert not at.exception
     assert at.session_state["date_picker_select"] == "2012-12-12"
     assert len(at.dataframe) >= 3
+    assert len(at.download_button) >= 1
 
     # Switch to Holiday (2012-12-25) -> Low confidence advisory
     at.button[2].click().run()
@@ -68,3 +74,17 @@ def test_streamlit_dashboard_end_to_end_flows() -> None:
     wi_select = [s for s in at.selectbox if s.key and s.key.startswith("wi_ws_")][0]
     wi_select.set_value(4).run()
     assert not at.exception
+
+
+def test_streamlit_navigation_benchmark_and_audit_views() -> None:
+    for view_param, expected_substrings in [
+        ("benchmark", ("Optuna", "ROI")),
+        ("audit", ("Faithfulness", "Zero-Leakage")),
+    ]:
+        at = AppTest.from_file(APP_PATH, default_timeout=25)
+        at.query_params["view"] = view_param
+        at.run()
+        assert not at.exception
+        rendered_html = " ".join(m.value for m in at.markdown)
+        for token in expected_substrings:
+            assert token in rendered_html

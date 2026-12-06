@@ -331,8 +331,11 @@ with st.sidebar:
     st.markdown("### Dispatch & Model Controls")
     st.caption(f"Held-out horizon: `{metadata['test_start']}` to `{metadata['test_end']}` (28 days)")
 
+    qp_date = st.query_params.get("date")
     if "date_picker_select" not in st.session_state:
-        st.session_state.date_picker_select = "2012-12-12"
+        st.session_state.date_picker_select = (
+            qp_date if qp_date in test_days else "2012-12-12"
+        )
 
     st.markdown("**Scenario Presets**")
     if st.button("Normal Workday (Dec 12)", width="stretch"):
@@ -386,12 +389,17 @@ sui.badges(
     ],
 )
 
+VIEW_OPTIONS = ["Operations Planner", "Model Benchmark & ROI", "Methodology & Audit"]
+VIEW_PARAM_MAP = {"operations": 0, "benchmark": 1, "audit": 2}
+qp_view = str(st.query_params.get("view", "")).lower()
+
 active_view = option_menu(
     menu_title=None,
-    options=["Operations Planner", "Model Benchmark & ROI", "Methodology & Audit"],
+    options=VIEW_OPTIONS,
     icons=["activity", "bar-chart-line", "shield-check"],
     orientation="horizontal",
-    default_index=0,
+    default_index=VIEW_PARAM_MAP.get(qp_view, 0),
+    key="active_view_nav",
     styles={
         "container": {
             "padding": "4px",
@@ -582,15 +590,29 @@ if active_view == "Operations Planner":
     )
 
     top3_cards = explanation["peak_explanations"]
+    peak_hrs = [c["hr"] for c in top3_cards]
+    peak_textpositions: list[str] = []
+    for idx, hr_val in enumerate(peak_hrs):
+        close_left = any(0 < (hr_val - other) <= 2 for j, other in enumerate(peak_hrs) if j != idx)
+        close_right = any(0 < (other - hr_val) <= 2 for j, other in enumerate(peak_hrs) if j != idx)
+        if close_left and not close_right:
+            peak_textpositions.append("top right")
+        elif close_right and not close_left:
+            peak_textpositions.append("top left")
+        elif close_left and close_right:
+            peak_textpositions.append("bottom center")
+        else:
+            peak_textpositions.append("top center")
+
     fig.add_trace(
         go.Scatter(
-            x=[c["hr"] for c in top3_cards],
+            x=peak_hrs,
             y=[c["expected_rentals"] for c in top3_cards],
             customdata=[c["hour_label"] for c in top3_cards],
             mode="markers+text",
             name="Top 3 Peak Hours",
             text=[f"Peak #{i+1}" for i in range(len(top3_cards))],
-            textposition="top center",
+            textposition=peak_textpositions,
             marker=dict(size=11, color="#b45309", symbol="diamond"),
             hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>Peak</extra>",
         )

@@ -38,6 +38,9 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:The set_(bad|over|under) function will be deprecated:PendingDeprecationWarning:shap\\.plots\\.colors\\._colors",
+]
 
 [tool.ruff]
 line-length = 110

@@ -953,8 +953,197 @@ if active_view == "Operations Planner":
         )
         st.plotly_chart(fig_radar, width="stretch")
 
-
 elif active_view == "Model Benchmark & ROI":
-    st.info("Loading benchmark view.")
+    st.markdown('<div class="section-kicker">Holdout Evaluation</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">28-Day Rolling Forecast Comparison</div>', unsafe_allow_html=True)
+    st.markdown(
+        "All three approaches were evaluated using **strict rolling 24-hour-ahead forecasts** across the final 28 days "
+        f"(`{metadata['test_start']}` to `{metadata['test_end']}`), with simulated meteorological forecast error "
+        "(±2°C temperature noise, humidity/wind perturbations) applied to weather inputs."
+    )
+
+    comp_pd = comparison_df.to_pandas().rename(
+        columns={
+            "model_name": "Model",
+            "category": "Family",
+            "mae": "Test MAE",
+            "rmse": "Test RMSE",
+            "peak_mae": "Peak-Hr MAE",
+            "r2": "Test R²",
+            "runtime_sec": "Run Time (s)",
+            "uses_weather_exog": "Uses Weather?",
+            "selected": "Selected?",
+        }
+    )
+    st.dataframe(
+        comp_pd[
+            ["Model", "Family", "Test MAE", "Test RMSE", "Peak-Hr MAE", "Test R²", "Run Time (s)", "Uses Weather?", "Selected?"]
+        ],
+        width="stretch",
+        hide_index=True,
+    )
+
+    c_left, c_right = st.columns(2, gap="large")
+    with c_left:
+        fig_err = go.Figure()
+        fig_err.add_trace(go.Bar(name="MAE", x=comp_pd["Model"], y=comp_pd["Test MAE"], marker_color="#0d7480"))
+        fig_err.add_trace(go.Bar(name="RMSE", x=comp_pd["Model"], y=comp_pd["Test RMSE"], marker_color="#1f3038"))
+        fig_err.update_layout(
+            title="Test Error Comparison (Lower is Better)",
+            barmode="group",
+            height=340,
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font=dict(family="Manrope, sans-serif", color="#1f3038"),
+        )
+        st.plotly_chart(fig_err, width="stretch")
+
+    with c_right:
+        lgbm_r = comparison_df.filter(pl.col("model_key") == "lgbm").to_dicts()[0]
+        base_r = comparison_df.filter(pl.col("model_key") == "baseline").to_dicts()[0]
+        chr_r = comparison_df.filter(pl.col("model_key") == "chronos").to_dicts()[0]
+        mae_impr_pct = 100.0 * (base_r["mae"] - lgbm_r["mae"]) / max(1e-6, base_r["mae"])
+        speed_ratio = chr_r["runtime_sec"] / max(1e-6, lgbm_r["runtime_sec"])
+        st.markdown("### Selection Rationale: Optuna LightGBM")
+        st.markdown(
+            f"- **Lowest Test Error:** Achieves **{lgbm_r['mae']:.2f} MAE** and **{lgbm_r['r2']:.4f} R²**, "
+            f"reducing error by **{mae_impr_pct:.1f}%** vs. Seasonal Naive and outperforming Chronos-T5-Mini.\n"
+            f"- **{speed_ratio:.1f}× Faster Execution:** Runs full training + 28-day rolling forecast in **{lgbm_r['runtime_sec']:.2f}s** vs. {chr_r['runtime_sec']:.2f}s for Chronos.\n"
+            "- **Weather & Holiday Sensitivity:** Directly uses forecasted temperature, precipitation, and holidays for What-If overrides.\n"
+            "- **Exact TreeSHAP Fidelity:** Produces additive, zero-hallucination attributions in milliseconds."
+        )
+
+    st.divider()
+    st.markdown('<div class="section-kicker">Unit Economics</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">Fleet Dispatch Impact & Operational ROI</div>', unsafe_allow_html=True)
+    st.caption(
+        "Simulates peak-hour stockout risk (actual demand > predicted + MAPIE buffer) using unit economics "
+        "of $3.50 per unserved peak ride and $0.85 per pre-staged buffer bike."
+    )
+    ops_df = assets["operations_df"]
+    ops_lgbm = ops_df.filter(pl.col("model_key") == "lgbm").to_dicts()[0]
+    ops_base = ops_df.filter(pl.col("model_key") == "baseline").to_dicts()[0]
+    o1, o2, o3, o4 = st.columns(4, gap="small")
+    o1.metric("Unmet Peak Rides", f"{ops_lgbm['unmet_peak_rides']:,}", delta=f"-{ops_lgbm['unmet_reduction_vs_baseline_pct']:.1f}% vs. Baseline ({ops_base['unmet_peak_rides']:,})", delta_arrow="off")
+    o2.metric("Stockout Risk Hours", f"{ops_lgbm['peak_stockout_hours']} hrs", delta=f"vs. {ops_base['peak_stockout_hours']} hrs (Baseline)", delta_arrow="off")
+    o3.metric("28d Net Dispatch Savings", f"${ops_lgbm['net_savings_vs_baseline_usd']:,.0f}", delta="vs. Unbuffered Baseline", delta_arrow="off")
+    o4.metric("MAPIE Buffer Staged", f"{ops_lgbm['staged_buffer_bikes_28d']:,} bikes", delta=f"Cost: ${ops_lgbm['buffer_staging_cost_usd']:,.0f}", delta_color="off", delta_arrow="off")
+
+    ops_pd = ops_df.to_pandas().rename(
+        columns={
+            "approach": "Forecasting Approach",
+            "peak_stockout_hours": "Stockout Hours (>15 short)",
+            "unmet_peak_rides": "Unmet Peak Rides",
+            "staged_buffer_bikes_28d": "Staged Buffer (28d)",
+            "total_ops_cost_usd": "Total Ops Cost ($)",
+            "unmet_reduction_vs_baseline_pct": "Unmet Ride Reduction (%)",
+            "net_savings_vs_baseline_usd": "Net Savings vs. Baseline ($)",
+        }
+    )
+    st.dataframe(
+        ops_pd[["Forecasting Approach", "Stockout Hours (>15 short)", "Unmet Peak Rides", "Staged Buffer (28d)", "Total Ops Cost ($)", "Unmet Ride Reduction (%)", "Net Savings vs. Baseline ($)"]],
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+    st.markdown('<div class="section-kicker">Error Diagnostics</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">28-Day Performance by Day, Hour & Weather</div>', unsafe_allow_html=True)
+    daily_lgbm_diag = (
+        assets["test_lgbm"]
+        .filter(pl.col("is_observed"))
+        .group_by("dteday")
+        .agg(pl.col("y").sum().alias("Actual"), pl.col("y_pred").sum().alias("LightGBM"))
+        .join(assets["test_chronos"].filter(pl.col("is_observed")).group_by("dteday").agg(pl.col("y_pred").sum().alias("Chronos")), on="dteday")
+        .join(assets["test_base"].filter(pl.col("is_observed")).group_by("dteday").agg(pl.col("y_pred").sum().alias("Baseline")), on="dteday")
+        .sort("dteday")
+    )
+    fig_28d = go.Figure()
+    fig_28d.add_trace(go.Scatter(x=daily_lgbm_diag["dteday"].to_list(), y=daily_lgbm_diag["Actual"].to_list(), name="Actual", line=dict(color="#1f3038", width=2.4)))
+    fig_28d.add_trace(go.Scatter(x=daily_lgbm_diag["dteday"].to_list(), y=daily_lgbm_diag["LightGBM"].to_list(), name="LightGBM", line=dict(color="#0d7480", width=2.6)))
+    fig_28d.add_trace(go.Scatter(x=daily_lgbm_diag["dteday"].to_list(), y=daily_lgbm_diag["Chronos"].to_list(), name="Chronos-T5", line=dict(color="#047857", width=1.8, dash="dot")))
+    fig_28d.add_trace(go.Scatter(x=daily_lgbm_diag["dteday"].to_list(), y=daily_lgbm_diag["Baseline"].to_list(), name="Seasonal Naive", line=dict(color="#8f9aa0", width=1.5, dash="dash")))
+    fig_28d.update_layout(
+        title="28-Day Daily Total Rentals: Actual vs. All 3 Models",
+        xaxis_title="Test Date",
+        yaxis_title="Daily Total Rentals",
+        height=350,
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        font=dict(family="Manrope, sans-serif", color="#1f3038"),
+        hovermode="x unified",
+    )
+    st.plotly_chart(fig_28d, width="stretch")
+
+    diag_c1, diag_c2 = st.columns(2, gap="large")
+    with diag_c1:
+        ws_err_rows = []
+        for _, mname, mdf in [
+            ("lgbm", "LightGBM", assets["test_lgbm"]),
+            ("chronos", "Chronos-T5", assets["test_chronos"]),
+            ("baseline", "Seasonal Naive", assets["test_base"]),
+        ]:
+            obs_m = mdf.filter(pl.col("is_observed")).with_columns((pl.col("y_pred") - pl.col("y")).abs().alias("abs_err"))
+            by_ws = obs_m.group_by("actual_weathersit").agg(pl.col("abs_err").mean().alias("mae")).sort("actual_weathersit")
+            for r in by_ws.iter_rows(named=True):
+                ws_err_rows.append({"Model": mname, "Observed Weather": WEATHER_LABELS.get(int(r["actual_weathersit"]), str(r["actual_weathersit"])), "MAE": round(float(r["mae"]), 1)})
+        ws_err_df = pl.DataFrame(ws_err_rows)
+        fig_ws = go.Figure()
+        for mname, color in [("LightGBM", "#0d7480"), ("Chronos-T5", "#047857"), ("Seasonal Naive", "#8f9aa0")]:
+            sub = ws_err_df.filter(pl.col("Model") == mname)
+            fig_ws.add_trace(go.Bar(name=mname, x=sub["Observed Weather"].to_list(), y=sub["MAE"].to_list(), marker_color=color))
+        fig_ws.update_layout(title="Test MAE by Observed Weather Condition", barmode="group", height=320, paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", font=dict(family="Manrope, sans-serif", color="#1f3038"))
+        st.plotly_chart(fig_ws, width="stretch")
+
+    with diag_c2:
+        hr_err_fig = go.Figure()
+        for mname, mdf, color in [
+            ("LightGBM", assets["test_lgbm"], "#0d7480"),
+            ("Chronos-T5", assets["test_chronos"], "#047857"),
+            ("Seasonal Naive", assets["test_base"], "#8f9aa0"),
+        ]:
+            by_hr = mdf.filter(pl.col("is_observed")).with_columns((pl.col("y_pred") - pl.col("y")).abs().alias("abs_err")).group_by("hr").agg(pl.col("abs_err").mean().alias("mae")).sort("hr")
+            hr_err_fig.add_trace(go.Scatter(x=by_hr["hr"].to_list(), y=by_hr["mae"].to_list(), customdata=[format_hour_12h(int(h)) for h in by_hr["hr"].to_list()], name=mname, line=dict(color=color, width=2.2), hovertemplate="%{customdata}: <b>%{y:.1f}</b> MAE<extra>" + mname + "</extra>"))
+        hr_err_fig.update_layout(
+            title="Test MAE by Hour of Day",
+            xaxis=dict(title="Hour of Day", tickmode="array", tickvals=[0, 3, 6, 9, 12, 15, 18, 21], ticktext=["12 AM", "3 AM", "6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM"], tickangle=0),
+            yaxis_title="MAE (Bikes / Hr)",
+            height=340,
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font=dict(family="Manrope, sans-serif", color="#1f3038"),
+        )
+        st.plotly_chart(hr_err_fig, width="stretch")
+
+    st.divider()
+    st.markdown('<div class="section-kicker">Hyperparameter Search</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-heading">Pre-Test Tuning Ablations & Optuna Study (56-Day Validation)</div>', unsafe_allow_html=True)
+    champ = metadata.get("champion_params", {})
+    if champ:
+        st.info(
+            f"**Deployed Optuna-Tuned Champion Configuration:** History Window = `{champ['history_days']} days` • "
+            f"`max_depth = {champ['max_depth']}` • `learning_rate = {champ['learning_rate']}` • "
+            f"`num_leaves = {champ['num_leaves']}` (Best Validation MAE: **{champ['val_mae']:.2f}**, RMSE: **{champ['val_rmse']:.2f}**)"
+        )
+
+    tuning_pd = assets["tuning_df"].to_pandas().rename(
+        columns={"dimension": "Tuning Dimension", "setting": "Configuration Tested", "val_mae": "Val MAE", "val_rmse": "Val RMSE", "runtime_sec": "Run Time (s)", "is_selected": "Selected"}
+    )
+    st.dataframe(tuning_pd[["Tuning Dimension", "Configuration Tested", "Val MAE", "Val RMSE", "Run Time (s)", "Selected"]], width="stretch", hide_index=True)
+
+    fig_tune = go.Figure()
+    for dim in tuning_pd["Tuning Dimension"].unique():
+        sub = tuning_pd[tuning_pd["Tuning Dimension"] == dim]
+        fig_tune.add_trace(go.Bar(name=dim, x=sub["Configuration Tested"], y=sub["Val MAE"], text=[f"{v:.2f}" for v in sub["Val MAE"]], textposition="outside"))
+    fig_tune.update_layout(title="Validation MAE Across Tuned Settings (Lower is Better)", yaxis_title="Validation MAE (Bikes / Hr)", height=380, paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", font=dict(family="Manrope, sans-serif", color="#1f3038"))
+    st.plotly_chart(fig_tune, width="stretch")
+
+    st.markdown("**Optuna Bayesian Search Trials (History Length, Depth, Learning Rate, Leaves)**")
+    optuna_pd = assets["optuna_df"].to_pandas().rename(
+        columns={"trial": "Trial #", "history_days": "History Window (Days)", "max_depth": "Max Depth", "learning_rate": "Learning Rate", "num_leaves": "Num Leaves", "val_mae": "Val MAE", "val_rmse": "Val RMSE", "runtime_sec": "Run Time (s)"}
+    )
+    st.dataframe(optuna_pd, width="stretch", hide_index=True)
+
+
 else:
     st.info("Loading audit view.")

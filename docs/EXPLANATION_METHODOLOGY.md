@@ -19,13 +19,13 @@ Rather than prompting an LLM—which introduces latency and risks ungrounded hal
 ## 2. Honest Uncertainty & Forecast-Time Leakage Prevention
 
 - **Zero-Leakage Forecast Inputs:** At 11:59 PM on day $D-1$, only historical rentals up to hour 23 of $D-1$, known calendar flags for day $D$, and **simulated weather forecasts** ($\pm 2^\circ\text{C}$ Gaussian temperature error, humidity/wind noise, and 8% sky-category transitions) are supplied. Target-leaking columns (`casual`, `registered`, `instant`) are dropped at ingestion, and omitted zero-rental hours in `hour.csv` are aligned on a strict `1h` Polars grid so 24h and 168h lags never drift.
-- **MAPIE Conformal Prediction:** Three LightGBM quantile estimators ($\alpha \in \{0.05, 0.50, 0.95\}$) are wrapped in MAPIE's `ConformalizedQuantileRegressor` and calibrated on an out-of-sample 56-day pre-test rolling window. On the 28-day test split, the 90% conformal bands achieve **91.2% empirical coverage**. When conformal width widens beyond $1.5\times$ typical levels or the day involves a public holiday or severe precipitation, the UI triggers a **Low Confidence Operator Advisory** with a quantitative hub staging buffer.
+- **MAPIE Conformal Prediction:** Three LightGBM quantile estimators ($\alpha \in \{0.05, 0.50, 0.95\}$) are wrapped in MAPIE's `ConformalizedQuantileRegressor` and calibrated on an out-of-sample 56-day pre-test rolling window. Paired with daily `(D-1) 23:00` refit forecasts, the 90% conformal bands achieve **94.0% empirical coverage** across the 28-day holdout. When conformal width widens beyond $1.5\times$ typical levels or the day involves a public holiday or severe precipitation, the UI triggers a **Low Confidence Operator Advisory** with a quantitative hub staging buffer.
 
 ## 3. Empirical Validation of Explanations
 
 We validate faithfulness in two ways (`validate_explanation_faithfulness` + interactive What-If Lab):
-1. **Mathematical Additivity:** Across all 672 test-period hours, max reconstruction error $|\phi_0 + \sum_g \phi_{g,t} - \hat{y}_t| = \mathbf{0.000000}$.
-2. **28-Day Counterfactual Perturbation Audit:** Perturbing forecasted temperature by $+8^\circ\text{C}$ yielded **96.4% directional agreement** between SHAP temperature attribution changes and actual model output shifts ($r = 0.739$). Shifting clear/mist days to Light Rain/Snow (`weathersit=3`) reduced predicted demand on **100.0% (27/27)** tested days (mean drop of **-1,531.8 rentals/day**). Operators can reproduce these checks live in the app's **What-If Validation Lab**.
+1. **Mathematical Additivity:** Across all 672 test-period hours, max reconstruction error $|\phi_0 + \sum_g \phi_{g,t} - \hat{y}_t| = \mathbf{0.000000}$ against each day's exact refitted estimator.
+2. **28-Day Counterfactual Perturbation Audit:** Perturbing forecasted temperature by $+8^\circ\text{C}$ yielded **100.0% directional agreement** between SHAP temperature attribution changes and actual model output shifts ($r = 0.664$). Shifting clear/mist days to Light Rain/Snow (`weathersit=3`) reduced predicted demand on **100.0% (27/27)** tested days (mean drop of **-1,417.8 rentals/day**). Operators can reproduce these checks live in the app's **What-If Validation Lab**.
 
 ## 4. Known Limitations
 

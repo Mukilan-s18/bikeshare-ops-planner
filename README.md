@@ -15,14 +15,14 @@ An operator-centric, zero-leakage hourly bike-share demand forecasting and fleet
 
 | Pillar | Implementation | Verified Result (28-Day Held-Out Test) |
 | :--- | :--- | :--- |
-| **Champion Model** | Optuna-tuned LightGBM inside Nixtla `MLForecast` | **37.13 MAE** • **61.30 RMSE** • **0.8554 R²** (**0.74s** CPU) |
-| **Pretrained Benchmark** | Zero-shot `amazon/chronos-t5-mini` (504h context) | **39.14 MAE** • **0.8215 R²** (**9.09s** CPU) |
+| **Champion Model** | Optuna-tuned LightGBM w/ Daily `(D-1)` Refit (`MLForecast`) | **31.18 MAE** • **52.08 RMSE** • **0.8956 R²** (**9.77s** CPU) |
+| **Pretrained Benchmark** | Zero-shot `amazon/chronos-t5-mini` (504h context) | **37.80 MAE** • **0.8422 R²** (**10.24s** CPU) |
 | **Baseline** | Seasonal Naive (same hour 7 days prior) | **62.88 MAE** • **110.18 RMSE** • **0.5327 R²** |
-| **Weather Noise Robustness** | Simulated 11:59 PM forecast ($\pm 2^\circ\text{C}$ + sky error) | Only **+0.84 MAE** vs. Oracle Weather (**36.29 MAE**) |
-| **Conformal Uncertainty** | MAPIE `ConformalizedQuantileRegressor` (90% target) | **91.2% empirical coverage** + Low-Confidence Advisories |
-| **Deterministic XAI** | Exact `TreeSHAP` + Jinja2 templates (0 raw column names) | **0.000000** additivity error • **96.4%–100%** counterfactual fidelity |
-| **Operational Fleet ROI** | Peak-hour stockout simulation (`$3.50` miss / `$0.85` stage) | **-84.0% unmet peak rides** • **\$9,568** net 28-day savings |
-| **End-to-End CPU Runtime** | Polars 1h grid + 12 ablations + 10 Optuna trials + Chronos + XAI | **36.91 seconds** total (well under 10-minute budget) |
+| **Weather Noise Robustness** | Simulated 11:59 PM forecast ($\pm 2^\circ\text{C}$ + sky error) | Only **+0.23 MAE** vs. Oracle Weather (**30.95 MAE**) |
+| **Conformal Uncertainty** | MAPIE `ConformalizedQuantileRegressor` (90% target) | **94.0% empirical coverage** + Low-Confidence Advisories |
+| **Deterministic XAI** | Exact per-day `TreeSHAP` + Jinja2 templates (0 raw column names) | **0.000000** additivity error • **100.0%** counterfactual fidelity |
+| **Operational Fleet ROI** | Peak-hour stockout simulation (`$3.50` miss / `$0.85` stage) | **-77.2% unmet peak rides** • **\$8,725** net 28-day savings |
+| **End-to-End CPU Runtime** | Polars 1h grid + 12 ablations + Optuna + Daily Refit + Chronos + XAI | **61.94 seconds** total (~10% of 10-minute budget) |
 
 ---
 
@@ -79,13 +79,13 @@ flowchart LR
 
 | Requirement | Implementation | Verified Evidence |
 | :--- | :--- | :--- |
-| **3+ Distinct Forecasting Models** | Seasonal Naive (`168h`), Optuna `LightGBM` (`MLForecast`), Zero-Shot `amazon/chronos-t5-mini` | `model_comparison.parquet` (`37.13` vs `39.14` vs `62.88` MAE) |
-| **Rolling 24h Holdout Forecasts** | Daily `(D-1) 23:00` origin across all `28` test days (`672` slots, `670` observed) | `test_zero_leakage.py`, `test_ui_and_pipeline.py` |
-| **Legitimate Forecast Inputs Only** | Drop `casual`/`registered`/`cnt`/`instant`; simulate `±2°C` + `8%` sky noise | `weather_robustness`: `+0.84` MAE noise delta |
+| **3+ Distinct Forecasting Models** | Seasonal Naive (`168h`), Optuna `LightGBM` Daily Refit (`MLForecast`), Zero-Shot `amazon/chronos-t5-mini` | `model_comparison.parquet` (`31.18` vs `37.80` vs `62.88` MAE) |
+| **Rolling 24h Holdout Forecasts** | Daily `(D-1) 23:00` refit & rollout across `28` test days (`672` slots, `670` observed) | `test_zero_leakage.py`, `test_ui_and_pipeline.py` |
+| **Legitimate Forecast Inputs Only** | Drop `casual`/`registered`/`cnt`/`instant`; simulate `±2°C` + `8%` sky noise | `weather_robustness`: `+0.23` MAE noise delta |
 | **Hyperparameter Tuning (`3+` settings)** | `12` structured ablations (`4` dims) + `10`-trial Optuna TPE study (`history`, `depth`, `lr`, `leaves`) | `tuning_results.parquet`, `optuna_trials.parquet` |
-| **Deterministic Faithful XAI** | Exact `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `96.4%` temp & `100%` rain fidelity (`19` pytest tests) |
-| **Honest Uncertainty & Operations ROI** | MAPIE `CQR` (`91.19%` 28d coverage), Low-Confidence advisories, buffer staging | `-84.0%` unmet peak rides (`$9,567.98` net 28d savings) |
-| **CPU Runtime Budget (`< 600s`)** | Polars 1h grid + ablations + Optuna + MAPIE + Chronos + XAI + audit | **`36.91s`** total end-to-end CPU runtime |
+| **Deterministic Faithful XAI** | Exact per-day `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `100.0%` temp & `100%` rain fidelity (`19` pytest tests) |
+| **Honest Uncertainty & Operations ROI** | MAPIE `CQR` (`94.03%` 28d coverage), Low-Confidence advisories, buffer staging | `-77.2%` unmet peak rides (`$8,725.20` net 28d savings) |
+| **CPU Runtime Budget (`< 600s`)** | Polars 1h grid + ablations + Optuna + Daily Refit + MAPIE + Chronos + XAI + audit | **`61.94s`** total end-to-end CPU runtime |
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 - **Strict Temporal Zero-Leakage (`src/data_pipeline.py`):** Drops `instant`, `casual`, `registered`, and `cnt` immediately, aligns `hour.csv` onto a continuous `1h` Polars datetime grid so omitted zero-rental hours never distort `lag24` or `lag168`, and perturbs future weather horizons (`simulate_weather_forecast`) to mirror real 11:59 PM forecast uncertainty.
 - **Model-Faithful Deterministic XAI (`src/explainability.py`):** Maps exact `TreeSHAP` values into 7 disjoint domain concepts (zero raw feature names like `hum` or `lag_168` ever reach the UI), benchmarks each peak hour against the same-weekday/same-hour historical mean, switches explanations faithfully when toggling between **LightGBM**, **Seasonal Naive**, and **Amazon Chronos-T5-Mini**, and provides post-hoc error diagnosis decomposing misses into weather error vs. rare-event residuals.
 - **Live What-If Weather Stress Test & CSV Dispatch Export (`app.py`):** Adjusting forecasted temperature, sky/precipitation conditions, or humidity triggers live `LightGBM + MAPIE + TreeSHAP` counterfactual inference alongside a 3-model sensitivity comparison and 1-click shift dispatch CSV export.
-- **Honest Uncertainty & Operational ROI (`src/uncertainty.py`, `src/operations.py`):** Triggers amber Low-Confidence Advisories with hub staging bike buffers on holidays (`2012-12-25`) and storms (`2012-12-26`), cutting unmet peak-hour rides from `3,737` (Baseline) down to `597`.
+- **Honest Uncertainty & Operational ROI (`src/uncertainty.py`, `src/operations.py`):** Triggers amber Low-Confidence Advisories with hub staging bike buffers on holidays (`2012-12-25`) and storms (`2012-12-26`), cutting unmet peak-hour rides from `3,737` (Baseline) down to `851`.
 
 ---
 
@@ -150,7 +150,7 @@ python3 -m venv .venv
 </details>
 
 ### 2. Run the Full Training, Optuna Tuning, Calibration & Forecast Pipeline
-Runs end-to-end on CPU in **~37 seconds** and writes precomputed `.parquet`, `.json`, and `.pkl` artifacts to `data/processed/` and `models/`:
+Runs end-to-end on CPU in **~62 seconds** and writes precomputed `.parquet`, `.json`, and `.pkl` artifacts to `data/processed/` and `models/`:
 
 ```bash
 OMP_NUM_THREADS=1 .venv/bin/python pipeline.py

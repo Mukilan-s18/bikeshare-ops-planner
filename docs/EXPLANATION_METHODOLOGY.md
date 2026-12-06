@@ -1,17 +1,17 @@
 # Explanation Method, Uncertainty Calibration, and Validation
 
 **Project:** Bike-Share Demand Planner with Explainable Forecasts  
-**Scope:** One-page technical write-up of the deterministic XAI layer, conformal uncertainty protocol, limitations, and empirical validation.
+**Scope:** Standalone one-page write-up of the deterministic XAI layer, conformal uncertainty protocol, limitations, and empirical validation.
 
 ---
 
 ## 1. Explanation Method (Deterministic & Model-Faithful)
 
-Rather than prompting an LLM—which introduces latency and risks ungrounded hallucinations—we implemented a deterministic `ExplainabilityEngine` (`src/explainability.py`) backed directly by each model's internal computations:
+Rather than prompting an LLM—which adds latency and risks ungrounded hallucinations—I implemented a deterministic `ExplainabilityEngine` (`src/explainability.py`) backed directly by each model's internal computations:
 
-1. **Champion Model (LightGBM via Nixtla `mlforecast`):**
-   - At every recursive 24-hour forecast step, we capture the exact feature row $x_t$ passed to `LGBMRegressor` and compute exact **TreeSHAP** values via `shap.TreeExplainer`.
-   - Because SHAP is additive ($\hat{y}_t = \phi_0 + \sum_j \phi_{j,t}$), we partition all model features into **7 disjoint operational driver groups**: *time-of-day rhythm*, *calendar schedule (workday/weekend/holiday)*, *recent ridership momentum & weekly level*, *forecasted temperature*, *forecasted weather conditions*, *forecasted humidity & wind*, and *seasonal/yearly trend*.
+1. **Champion Model (Daily-Refit Optuna LightGBM via Nixtla `mlforecast`):**
+   - At every recursive 24-hour forecast step, I capture the exact feature row $x_t$ passed to that day's refitted `LGBMRegressor` and compute exact **TreeSHAP** values via `shap.TreeExplainer`.
+   - Because SHAP is additive ($\hat{y}_t = \phi_0 + \sum_j \phi_{j,t}$), I partition all model features into **7 disjoint operational driver groups**: *time-of-day rhythm*, *calendar schedule (workday/weekend/holiday)*, *recent ridership momentum & weekly level*, *forecasted temperature*, *forecasted weather conditions*, *forecasted humidity & wind*, and *seasonal/yearly trend*.
    - Summing daily contributions across all 24 hours explains day-level variance relative to both the model's baseline and recent comparable workdays/weekends. For the **Top 3 Peak Hours**, Jinja2 templates translate positive and negative group attributions into plain English (zero raw column identifiers like `hum` or `lag_168` ever appear).
 2. **Seasonal Naive Baseline & Amazon Chronos-T5-Mini:**
    - Switching the Model Selector dynamically switches the explanation generator so the text always matches the active model's true mechanism: **Seasonal Naive** cites the exact observed count from 168 hours prior, while **Chronos-T5-Mini** explains its 504-hour univariate sequence trend (recent 7-day vs. 21-day pace) and native 80% quantile spread (`p10`–`p90`).
@@ -23,13 +23,13 @@ Rather than prompting an LLM—which introduces latency and risks ungrounded hal
 
 ## 3. Empirical Validation of Explanations
 
-We validate faithfulness in two ways (`validate_explanation_faithfulness` + interactive What-If Lab):
+I validated explanation faithfulness mathematically and empirically across all 28 test days (`validate_explanation_faithfulness` + interactive What-If Lab):
 1. **Mathematical Additivity:** Across all 672 test-period hours, max reconstruction error $|\phi_0 + \sum_g \phi_{g,t} - \hat{y}_t| = \mathbf{0.000000}$ against each day's exact refitted estimator.
 2. **28-Day Counterfactual Perturbation Audit:** Perturbing forecasted temperature by $+8^\circ\text{C}$ yielded **100.0% directional agreement** between SHAP temperature attribution changes and actual model output shifts ($r = 0.664$). Shifting clear/mist days to Light Rain/Snow (`weathersit=3`) reduced predicted demand on **100.0% (27/27)** tested days (mean drop of **-1,417.8 rentals/day**). Operators can reproduce these checks live in the app's **What-If Validation Lab**.
 
 ## 4. Known Limitations
 
-- **Censored Demand & City-Wide Scope:** UCI `hour.csv` records *completed* city-wide aggregate rentals rather than station-level dock counts or unfulfilled demand. Staging adaptive MAPIE hub buffers mitigates stockout risk during peak waves, though real-time per-station routing requires dock-level telemetry.
-- **Temporal Distribution Shift & Missing Hours:** The held-out December 2012 period (`28` days = `672` hourly slots, with `670` observed rows due to `2` genuine missing UCI hours on `2012-12-24` and `2012-12-25`) is colder and includes year-end holidays underrepresented in history. Continuous `1h` Polars grid alignment preserves exact `24h`/`168h` lags while scoring strictly on observed hours, and MAPIE intervals widen accordingly on rare holiday/storm combinations.
-- **Correlated Exogenous Covariates:** TreeSHAP distributes credit between correlated weather inputs (e.g., temperature and season/month); grouping into domain concepts mitigates split-credit confusion for operators.
-- **Weather Forecast Horizon Coupling:** Simulated forecast noise uses independent per-day blocks; operational deployment should ingest real NWP hourly forecast ensembles (e.g., NOAA/ECMWF) at 11:59 PM.
+- **Non-Causal Attributions & Tree Plateaus:** TreeSHAP computes exact *associational* feature attributions rather than causal estimates; decision-tree step thresholds can create local flat plateaus or shift attribution through recursive autoregressive lags (`lag_1`) during multi-step counterfactual rollouts.
+- **Censored Demand & City-Wide Scope:** UCI `hour.csv` records *completed* city-wide aggregate rentals rather than station-level dock counts or unfulfilled demand. Staging adaptive MAPIE hub buffers mitigates stockout risk during peak waves, though per-station routing requires dock-level telemetry.
+- **Temporal Distribution Shift & Missing Hours:** The held-out December 2012 period (`28` days = `672` hourly slots, with `670` observed rows due to `2` genuine missing UCI hours on `2012-12-24` and `2012-12-25`) is colder and includes year-end holidays underrepresented in training (`weathersit=4` is `< 0.1%` of rows). Continuous `1h` Polars grid alignment preserves exact `24h`/`168h` lags while scoring strictly on observed hours.
+- **Correlated Exogenous Covariates & Forecast Coupling:** Grouping correlated weather/calendar features mitigates SHAP credit-splitting; operational deployment should replace simulated forecast noise with live NWP hourly forecast ensembles (e.g., NOAA/ECMWF) at 11:59 PM.

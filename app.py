@@ -1227,18 +1227,19 @@ else:
 At **11:59 PM on day $D-1$**, an operations planner has:
 - Observed hourly rental counts strictly up to hour 23 of day $D-1$ (reindexed onto a continuous `1h` Polars grid so omitted zero-rental hours never shift 24h or 168h lags).
 - Known calendar metadata for day $D$ (hour, weekday, month, season, working day, public holiday).
-- **Forecasted** weather covariates for day $D$ (temperature, feels-like temperature, humidity, wind speed, sky/precipitation class) rather than oracle realized values. Our pipeline injects realistic meteorological noise ($\pm 2^\circ\text{C}$ temperature error, humidity/wind jitter, and 8% sky-category transitions) across all test and validation horizons, and immediately drops target-leaking columns (`casual`, `registered`, `instant`).
+- **Forecasted** weather covariates for day $D$ (temperature, feels-like temperature, humidity, wind speed, sky/precipitation class) rather than oracle realized values. The pipeline injects realistic meteorological noise ($\pm 2^\circ\text{C}$ temperature error, humidity/wind jitter, and 8% sky-category transitions) across all test and validation horizons, and immediately drops target-leaking columns (`casual`, `registered`, `instant`).
 
 ### 2. Model-Faithful Deterministic XAI
 - **LightGBM (Champion):** Uses `shap.TreeExplainer` on the exact feature row passed at each forecast step. Feature attributions are summed into 7 disjoint domain groups (time-of-day rhythm, calendar schedule, recent ridership momentum, temperature, weather conditions, humidity/wind, seasonal trend), guaranteeing exact additivity (`error = 0.0`) and rendering plain-English narratives via Jinja2 without LLM hallucinations or raw column names.
 - **Seasonal Naive (Baseline) & Amazon Chronos-T5-Mini:** When the operator switches the Model Selector, explanations switch to reflect each model's true mechanism (exact 7-day-prior observation carry-forward for Baseline; 504-hour univariate sequence trend & p10–p90 quantile spread for Chronos).
 
 ### 3. Honest Uncertainty via MAPIE Conformal Prediction
-We calibrate **Conformalized Quantile Regression (`ConformalizedQuantileRegressor`)** on an out-of-sample 56-day pre-test rolling forecast window. When conformal interval width widens beyond $1.5\times$ typical levels or the day involves a public holiday or severe precipitation, the UI triggers a **Low Confidence Operator Advisory** with a quantitative hub staging buffer.
+I calibrated **Conformalized Quantile Regression (`ConformalizedQuantileRegressor`)** on an out-of-sample 56-day pre-test rolling forecast window. When conformal interval width widens beyond $1.5\times$ typical levels or the day involves a public holiday or severe precipitation, the UI triggers a **Low Confidence Operator Advisory** with a quantitative hub staging buffer.
 
 ### 4. Known Data & Modeling Limitations
-- **Censored Demand (Stockout Bias):** Historical UCI records measure *completed bike rentals*, not unfulfilled rider attempts when a station dock is empty. Our MAPIE conformal buffer helps absorb unrecorded demand spikes without over-provisioning calm days.
-- **Temporal & Seasonal Shift:** The held-out December 2012 period exhibits colder temperatures and year-end holiday shifts compared to spring–autumn months, increasing reliance on short-term lags and widening uncertainty on holidays.
+- **Censored Demand (Stockout Bias):** Historical UCI records measure *completed bike rentals*, not unfulfilled rider attempts when a station dock is empty. Adaptive MAPIE conformal buffers help absorb unrecorded demand spikes without over-provisioning calm days.
+- **Non-Causal Attributions & Tree Plateaus:** TreeSHAP provides exact additive *associational* feature attributions rather than causal estimates; step-function tree splits can create local plateaus or shift credit through recursive autoregressive lags during multi-step counterfactual rollouts.
+- **Temporal & Seasonal Shift:** The held-out December 2012 period exhibits colder temperatures and year-end holiday shifts compared to spring–autumn months, widening uncertainty bounds on holidays and rare storm transitions.
 - **Correlated Weather Features:** TreeSHAP splits attribution across correlated covariates (e.g., temperature vs. month/season); grouping features into 7 disjoint domain concepts keeps operator narratives clean and intuitive.
 """
     )

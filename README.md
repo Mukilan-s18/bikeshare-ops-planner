@@ -7,7 +7,9 @@
 [![MAPIE Conformal](https://img.shields.io/badge/uncertainty-MAPIE%20CQR-047857.svg)](https://mapie.readthedocs.io/)
 [![Code style: Ruff](https://img.shields.io/badge/lint-Ruff-1f3038.svg)](https://docs.astral.sh/ruff/)
 
-An operator-centric, zero-leakage hourly bike-share demand forecasting and fleet-rebalancing platform. Built to answer what operations crews actually need at **11:59 PM prior to dispatch**: *how many bikes will be rented tomorrow, which 3 hours will peak, why the model expects those spikes in plain English, and how many buffer bikes to stage when uncertainty widens.*
+An operator-centric, zero-leakage hourly bike-share demand forecasting and fleet-rebalancing platform I built to answer what operations crews actually need at **11:59 PM prior to dispatch**: *how many bikes will be rented tomorrow, which 3 hours will peak, why the model expects those spikes in plain English, and how many buffer bikes to stage when uncertainty widens.*
+
+> **Deliverables at a Glance:** 📄 **[1-Page Explanation Write-Up (PDF)](writeup.pdf)** • 📝 **[Methodology & Limitations (Markdown)](docs/EXPLANATION_METHODOLOGY.md)** • 📊 **[Dashboard App (`app.py`)](app.py)** • 🎥 **Demo Video:** _Add unlisted Loom / YouTube / MP4 link here after recording_
 
 ---
 
@@ -86,6 +88,15 @@ flowchart LR
 | **Deterministic Faithful XAI** | Exact per-day `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `100.0%` temp & `100%` rain fidelity (`19` pytest tests) |
 | **Honest Uncertainty & Operations ROI** | MAPIE `CQR` (`94.03%` 28d coverage), Low-Confidence advisories, buffer staging | `-77.2%` unmet peak rides (`$8,725.20` net 28d savings) |
 | **CPU Runtime Budget (`< 600s`)** | Polars 1h grid + ablations + Optuna + Daily Refit + MAPIE + Chronos + XAI + audit | **`61.94s`** total end-to-end CPU runtime |
+
+<details>
+<summary>Engineering Decision Log: What I Tried, What Failed & What I Kept</summary>
+
+- **Expanded 25-Trial Optuna + `336h` Lags + `450` Trees (`41.96 MAE` — Rejected):** Improved pre-test validation (`40.61` vs. `42.11`), but overfit October/November patterns and degraded December holdout accuracy (`41.96` vs. `31.18` MAE). Kept the leaner `[1, 24, 48, 168]` lag set.
+- **Zero-Shot `Chronos-T5-Mini` (`37.80 MAE` — Secondary Benchmark Only):** Strong univariate sequence accuracy, but blind to forecast weather changes (`0.0%` What-If sensitivity), slower on CPU (`10.24s`), and harder to decompose into feature-level dispatch reasons.
+- **Static Single-Fit Champion (`37.13 MAE`) → Daily `(D-1)` 23:00 Refit (`31.18 MAE` — Kept):** Updating LightGBM strictly on observed data `< day_start` before each 24-hour rollout cut MAE by `-16.0%`, cut Peak MAE from `62.00` to `50.00`, lifted What-If directional fidelity to `100.0%`, and finished all 28 daily retrains in `9.77s` CPU.
+
+</details>
 
 ---
 

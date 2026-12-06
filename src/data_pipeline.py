@@ -58,10 +58,7 @@ def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
     leak_cols = [c for c in ("instant", "casual", "registered", "cnt") if c in raw.columns]
     parsed = (
         raw.with_columns(
-            (
-                pl.col("dteday").str.to_datetime("%Y-%m-%d")
-                + pl.duration(hours=pl.col("hr"))
-            ).alias("ds"),
+            (pl.col("dteday").str.to_datetime("%Y-%m-%d") + pl.duration(hours=pl.col("hr"))).alias("ds"),
             pl.lit("bike_share").alias("unique_id"),
             pl.col("cnt").cast(pl.Float64).alias("y"),
             pl.lit(True).alias("is_observed"),
@@ -105,11 +102,8 @@ def load_and_align_hourly_data(csv_path: str | None = None) -> pl.DataFrame:
             # (only affects omitted 3am/4am hours; fallback to backward-fill only at start if needed)
             pl.col("season").forward_fill().backward_fill(),
             pl.col("holiday").fill_null(0),
-            pl.col("workingday")
-            .fill_null(
-                pl.when((pl.col("weekday") >= 1) & (pl.col("weekday") <= 5))
-                .then(1)
-                .otherwise(0)
+            pl.col("workingday").fill_null(
+                pl.when((pl.col("weekday") >= 1) & (pl.col("weekday") <= 5)).then(1).otherwise(0)
             ),
             pl.col("weathersit").forward_fill().backward_fill(),
             pl.col("temp").forward_fill().backward_fill(),

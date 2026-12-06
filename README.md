@@ -85,7 +85,7 @@ flowchart LR
 | **Rolling 24h Holdout Forecasts** | Daily `(D-1) 23:00` refit & rollout across `28` test days (`672` slots, `670` observed) | `test_zero_leakage.py`, `test_ui_and_pipeline.py` |
 | **Legitimate Forecast Inputs Only** | Drop `casual`/`registered`/`cnt`/`instant`; simulate `±2°C` + `8%` sky noise | `weather_robustness`: `+0.23` MAE noise delta |
 | **Hyperparameter Tuning (`3+` settings)** | `12` structured ablations (`4` dims) + `10`-trial Optuna TPE study (`history`, `depth`, `lr`, `leaves`) | `tuning_results.parquet`, `optuna_trials.parquet` |
-| **Deterministic Faithful XAI** | Exact per-day `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `100.0%` temp & `100%` rain fidelity (`19` pytest tests) |
+| **Deterministic Faithful XAI** | Exact per-day `TreeSHAP`, Baseline lag, & Chronos pace (`0` raw column names exposed) | `0.0` SHAP error; `100.0%` temp & `100%` rain fidelity (`22` zero-warning tests) |
 | **Honest Uncertainty & Operations ROI** | MAPIE `CQR` (`94.03%` 28d coverage), Low-Confidence advisories, buffer staging | `-77.2%` unmet peak rides (`$8,725.20` net 28d savings) |
 | **CPU Runtime Budget (`< 600s`)** | Polars 1h grid + ablations + Optuna + Daily Refit + MAPIE + Chronos + XAI + audit | **`61.94s`** total end-to-end CPU runtime |
 
@@ -95,6 +95,21 @@ flowchart LR
 - **Expanded 25-Trial Optuna + `336h` Lags + `450` Trees (`41.96 MAE` — Rejected):** Improved pre-test validation (`40.61` vs. `42.11`), but overfit October/November patterns and degraded December holdout accuracy (`41.96` vs. `31.18` MAE). Kept the leaner `[1, 24, 48, 168]` lag set.
 - **Zero-Shot `Chronos-T5-Mini` (`37.80 MAE` — Secondary Benchmark Only):** Strong univariate sequence accuracy, but blind to forecast weather changes (`0.0%` What-If sensitivity), slower on CPU (`10.24s`), and harder to decompose into feature-level dispatch reasons.
 - **Static Single-Fit Champion (`37.13 MAE`) → Daily `(D-1)` 23:00 Refit (`31.18 MAE` — Kept):** Updating LightGBM strictly on observed data `< day_start` before each 24-hour rollout cut MAE by `-16.0%`, cut Peak MAE from `62.00` to `50.00`, lifted What-If directional fidelity to `100.0%`, and finished all 28 daily retrains in `9.77s` CPU.
+
+</details>
+
+<details>
+<summary>Segmented Holdout Performance & Transparent Failure Mode Disclosure (n = 670 Observed Hours)</summary>
+
+| Holdout Segment | Hours (`n`) | Champion MAE | Champion RMSE | Bias | Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Overall 28-Day Holdout** (`Dec 4–31`) | `670` | **`31.18`** | **`52.08`** | `-7.93` | Scored strictly over observed hours (`2` UCI gaps Dec 24 & 25 omitted) |
+| **Normal Workdays** | `455` | **`31.83`** | `53.69` | `-6.70` | Morning & evening commuter rush captured cleanly (`Peak MAE 50.00`) |
+| **Weekends** | `192` | **`30.90`** | `50.22` | `-13.46` | Midday leisure shape well-aligned |
+| **Clear Weather (`weathersit=1`)** | `305` | **`28.76`** | `50.79` | `-9.65` | Tightest 90% conformal bands |
+| **Light Rain / Snow (`actual_weathersit=3`)** | `69` | **`50.29`** | `70.91` | `-29.58` | Forecasted precipitation captures storm drop (`Dec 26` MAE `27.90`) |
+| **Christmas Day (`2012-12-25`, Holiday)** | `23` | **`20.74`** | `30.42` | `+13.87` | Triggered Low-Confidence Advisory + `85`-bike hub buffer |
+| **Disclosed Failure Mode — Christmas Eve (`2012-12-24`)** | `23` | `91.79` | `134.83` | `-91.56` | UCI encodes Dec 24 as `workingday=1, holiday=0`, causing commuter overprediction |
 
 </details>
 
@@ -112,8 +127,10 @@ flowchart LR
 ## Project Structure
 
 ```text
-├── .github/workflows/ci.yml        # Automated Ruff lint, full CPU pipeline & Pytest CI
+├── .github/workflows/ci.yml        # Automated Ruff lint/format, full CPU pipeline & 22-test Pytest CI
+├── .python-version                 # Target Python runtime (3.11)
 ├── .streamlit/config.toml          # Frost & Slate UI theme configuration
+├── LICENSE                         # MIT License
 ├── app.py                          # Operator-first Streamlit dashboard (Frost & Slate design)
 ├── pipeline.py                     # Convenience entrypoint calling train_and_predict.py
 ├── train_and_predict.py            # Master training, Optuna + ablation tuning, calibration & XAI pipeline
@@ -173,17 +190,19 @@ OMP_NUM_THREADS=1 .venv/bin/python pipeline.py
 OMP_NUM_THREADS=1 .venv/bin/streamlit run app.py
 ```
 
-### 4. Run Linting & Automated Verification Tests
+### 4. Run Linting, Formatting & Automated Verification Tests
 
 ```bash
 .venv/bin/ruff check .
+.venv/bin/ruff format --check .
 OMP_NUM_THREADS=1 .venv/bin/pytest -v
 ```
 
 ---
 
-## Documentation & Demo Video
+## Documentation, License & Demo Video
 
 - **One-Page Technical Write-Up:** [writeup.pdf](writeup.pdf) • [docs/EXPLANATION_METHODOLOGY.md](docs/EXPLANATION_METHODOLOGY.md)
+- **License:** Distributed under the [MIT License](LICENSE)
 - **Demo Video Link:** _Add unlisted Loom / YouTube / MP4 link here after recording_
 - **Walkthrough Coverage:** Normal workday forecast & peak drivers (`2012-12-12`), model switching (`LightGBM` vs. `Seasonal Naive` vs. `Chronos-T5-Mini`), unusual holiday/rain uncertainty & failure diagnosis (`2012-12-25` / `2012-12-26`), live What-If weather overrides, model comparison & operational ROI, and 23:00 forecast-origin leakage prevention.

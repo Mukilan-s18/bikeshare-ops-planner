@@ -22,6 +22,21 @@ def test_shap_additivity_and_faithfulness_audit() -> None:
     assert faith["mean_rain_shift_delta_rentals"] < 0.0
 
 
+def test_row_by_row_treeshap_additivity_all_672_hours() -> None:
+    import numpy as np
+
+    from src.explainability import FEATURE_GROUP_LABELS
+
+    test_lgbm = load_parquet("test_lgbm.parquet")
+    assert test_lgbm.height == 28 * 24
+    shap_cols = [f"shap_grp_{g}" for g in FEATURE_GROUP_LABELS]
+    reconstructed = test_lgbm["shap_base_value"].to_numpy() + np.sum(
+        test_lgbm.select(shap_cols).to_numpy(), axis=1
+    )
+    max_err = float(np.max(np.abs(reconstructed - test_lgbm["shap_raw_pred"].to_numpy())))
+    assert max_err < 1e-5
+
+
 def test_plain_language_no_raw_feature_names_across_models() -> None:
     test_lgbm = load_parquet("test_lgbm.parquet")
     test_base = load_parquet("test_baseline.parquet")
@@ -91,7 +106,11 @@ def test_dispatch_schedule_and_error_diagnosis_all_models() -> None:
     shifts = build_dispatch_schedule(exp["peak_explanations"], holiday_df, buffer_bikes=25)
     assert len(shifts) >= 2
 
-    for key, df_src in [("lgbm", holiday_df), ("baseline", test_base.filter(pl.col("dteday") == "2012-12-25").sort("ds")), ("chronos", test_chronos.filter(pl.col("dteday") == "2012-12-25").sort("ds"))]:
+    for key, df_src in [
+        ("lgbm", holiday_df),
+        ("baseline", test_base.filter(pl.col("dteday") == "2012-12-25").sort("ds")),
+        ("chronos", test_chronos.filter(pl.col("dteday") == "2012-12-25").sort("ds")),
+    ]:
         diag = diagnose_forecast_error(fcst, full_df, df_src, "2012-12-25", key)
         assert "diagnosis_text" in diag
         assert contains_raw_feature_names(diag["diagnosis_text"]) == []

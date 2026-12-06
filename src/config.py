@@ -12,8 +12,8 @@ RAW_HOUR_CSV = DATA_RAW_DIR / "hour.csv"
 
 # Split horizons (in days)
 TEST_DAYS = 28
-CAL_DAYS = 56       # Out-of-sample rolling conformal calibration window strictly before test
-VAL_DAYS = 56       # Tuning validation window strictly before test (inside pre-test period)
+CAL_DAYS = 56  # Out-of-sample rolling conformal calibration window strictly before test
+VAL_DAYS = 56  # Tuning validation window strictly before test (inside pre-test period)
 
 # UCI Bike Sharing scaling factors (from data/raw/Readme.txt)
 TEMP_SCALE_C = 41.0

@@ -53,9 +53,7 @@ CHAMPION_SPEC = ModelSpec(
 )
 
 
-def fit_mlforecast_with_spec(
-    fcst: MLForecast, train_df: pl.DataFrame, spec: ModelSpec
-) -> MLForecast:
+def fit_mlforecast_with_spec(fcst: MLForecast, train_df: pl.DataFrame, spec: ModelSpec) -> MLForecast:
     """Fit MLForecast with optional linear recency sample weights (0.4 -> 1.0)."""
     ml_df = to_mlforecast_df(train_df, include_target=True)
     if spec.use_recency_weights and ml_df.height > 1:
@@ -101,12 +99,10 @@ def rolling_mlforecast_predict(
         day_start = datetime.strptime(dteday, "%Y-%m-%d")
         day_end = day_start + timedelta(hours=23)
 
-        hist_df = to_mlforecast_df(
-            full_df.filter(pl.col("ds") < day_start), include_target=True
+        hist_df = to_mlforecast_df(full_df.filter(pl.col("ds") < day_start), include_target=True)
+        day_future = future_weather_df.filter((pl.col("ds") >= day_start) & (pl.col("ds") <= day_end)).sort(
+            "ds"
         )
-        day_future = future_weather_df.filter(
-            (pl.col("ds") >= day_start) & (pl.col("ds") <= day_end)
-        ).sort("ds")
         x_future = to_mlforecast_df(day_future, include_target=False)
 
         captured_rows: List[pl.DataFrame] = []
@@ -162,9 +158,7 @@ def rolling_daily_refit_lgbm(
         day_start = datetime.strptime(dteday, "%Y-%m-%d")
         train_df = full_df.filter(pl.col("ds") < day_start)
         if spec.history_days is not None:
-            train_df = train_df.filter(
-                pl.col("ds") >= (day_start - timedelta(days=spec.history_days))
-            )
+            train_df = train_df.filter(pl.col("ds") >= (day_start - timedelta(days=spec.history_days)))
 
         fcst_day = build_mlforecast(spec)
         fit_mlforecast_with_spec(fcst_day, train_df, spec)
@@ -185,9 +179,7 @@ def rolling_daily_refit_lgbm(
     return all_preds, all_feats, daily_fcsts
 
 
-def run_seasonal_naive(
-    full_df: pl.DataFrame, target_dtedays: List[str]
-) -> pl.DataFrame:
+def run_seasonal_naive(full_df: pl.DataFrame, target_dtedays: List[str]) -> pl.DataFrame:
     """Baseline model: same hour 7 days ago (lag 168h) with exact reference audit columns."""
     with_lag = full_df.sort("ds").with_columns(
         pl.col("y").shift(168).alias("y_pred"),
@@ -239,15 +231,8 @@ def run_chronos_rolling(
         day_start = datetime.strptime(dteday, "%Y-%m-%d")
         day_end = day_start + timedelta(hours=23)
 
-        hist_slice = (
-            full_df.filter(pl.col("ds") < day_start)
-            .sort("ds")
-            .tail(context_hours)
-        )
-        day_rows = (
-            full_df.filter((pl.col("ds") >= day_start) & (pl.col("ds") <= day_end))
-            .sort("ds")
-        )
+        hist_slice = full_df.filter(pl.col("ds") < day_start).sort("ds").tail(context_hours)
+        day_rows = full_df.filter((pl.col("ds") >= day_start) & (pl.col("ds") <= day_end)).sort("ds")
         ctx_vals = hist_slice["y"].to_numpy().astype(np.float32)
         max_len = max(max_len, day_rows.height)
         ctx_tensors.append(torch.tensor(ctx_vals, dtype=torch.float32))
@@ -269,11 +254,7 @@ def run_chronos_rolling(
 
         last_7d = ctx_vals[-168:] if len(ctx_vals) >= 168 else ctx_vals
         prior_14d = ctx_vals[:-168] if len(ctx_vals) > 168 else ctx_vals
-        same_hr_last_week = (
-            ctx_vals[-168 : -168 + h]
-            if len(ctx_vals) >= 168
-            else np.zeros(h)
-        )
+        same_hr_last_week = ctx_vals[-168 : -168 + h] if len(ctx_vals) >= 168 else np.zeros(h)
         trend_ratio = float(np.mean(last_7d) / max(1.0, np.mean(prior_14d)))
 
         chunks.append(
@@ -301,8 +282,8 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
     """Compute MAE, RMSE, and R2."""
     err = y_true - y_pred
     mae = float(np.mean(np.abs(err)))
-    rmse = float(np.sqrt(np.mean(err ** 2)))
-    ss_res = float(np.sum(err ** 2))
+    rmse = float(np.sqrt(np.mean(err**2)))
+    ss_res = float(np.sum(err**2))
     ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
     r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0
     return {"mae": mae, "rmse": rmse, "r2": r2}
@@ -395,7 +376,11 @@ def run_tuning_experiments(
                 history_days=None,
                 lags=[1, 24, 48, 168, 336],
                 lag_transforms={
-                    24: [RollingMean(window_size=24), RollingMean(window_size=168), RollingStd(window_size=168)],
+                    24: [
+                        RollingMean(window_size=24),
+                        RollingMean(window_size=168),
+                        RollingStd(window_size=168),
+                    ],
                     168: [RollingMean(window_size=24)],
                 },
                 lgbm_params=CHAMPION_SPEC.lgbm_params,
@@ -498,12 +483,10 @@ def run_tuning_experiments(
         )
         elapsed = time.perf_counter() - t0
 
-        joined = preds_df.join(
-            val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner"
-        ).filter(pl.col("is_observed"))
-        metrics = compute_metrics(
-            joined["y"].to_numpy(), joined["y_pred"].to_numpy()
+        joined = preds_df.join(val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner").filter(
+            pl.col("is_observed")
         )
+        metrics = compute_metrics(joined["y"].to_numpy(), joined["y_pred"].to_numpy())
         seen_specs[spec.name] = {
             "val_mae": round(metrics["mae"], 2),
             "val_rmse": round(metrics["rmse"], 2),
@@ -579,9 +562,9 @@ def run_optuna_study(
             capture_features=False,
         )
         elapsed = time.perf_counter() - t0
-        joined = preds_df.join(
-            val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner"
-        ).filter(pl.col("is_observed"))
+        joined = preds_df.join(val_actual.select(["ds", "y", "is_observed"]), on="ds", how="inner").filter(
+            pl.col("is_observed")
+        )
         metrics = compute_metrics(joined["y"].to_numpy(), joined["y_pred"].to_numpy())
         trial_records.append(
             {

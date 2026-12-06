@@ -182,8 +182,7 @@ class ExplainabilityEngine:
 
         # Aggregate exact SHAP values into the 7 disjoint domain groups
         group_sums: Dict[str, np.ndarray] = {
-            g: np.zeros(X_mat.shape[0], dtype=np.float64)
-            for g in FEATURE_GROUP_LABELS
+            g: np.zeros(X_mat.shape[0], dtype=np.float64) for g in FEATURE_GROUP_LABELS
         }
         for j, grp in enumerate(self.feature_groups):
             group_sums[grp] += shap_vals[:, j]
@@ -441,9 +440,7 @@ class ExplainabilityEngine:
         }
 
 
-def _build_operator_recommendation(
-    peak_cards: List[Dict[str, Any]], day_rows: pl.DataFrame
-) -> str:
+def _build_operator_recommendation(peak_cards: List[Dict[str, Any]], day_rows: pl.DataFrame) -> str:
     """Create actionable, time-specific rebalancing instructions for operations crews."""
     if not peak_cards:
         return "Maintain standard baseline distribution across stations."
@@ -466,7 +463,9 @@ def _build_operator_recommendation(
             f"to cover peak midday demand around **{max_peak['hour_label']}** (~{max_peak['expected_rentals']} bikes/hr)."
         )
     if max_ws >= 3:
-        strategy += " Prioritize covered docks and monitor real-time trip drops during forecasted precipitation."
+        strategy += (
+            " Prioritize covered docks and monitor real-time trip drops during forecasted precipitation."
+        )
     return strategy
 
 
@@ -580,10 +579,9 @@ def diagnose_forecast_error(
             new_df=hist_df,
             X_df=to_mlforecast_df(oracle_day, include_target=False),
         )
-        oracle_obs = (
-            oracle_day.with_columns(pl.Series("oracle_pred", np.clip(oracle_preds["lgbm"].to_numpy(), 0.0, None)))
-            .filter(pl.col("is_observed"))
-        )
+        oracle_obs = oracle_day.with_columns(
+            pl.Series("oracle_pred", np.clip(oracle_preds["lgbm"].to_numpy(), 0.0, None))
+        ).filter(pl.col("is_observed"))
         oracle_total = float(oracle_obs["oracle_pred"].sum())
         weather_miss_effect = pred_total - oracle_total
         residual_effect = oracle_total - actual_total
@@ -674,9 +672,7 @@ def run_what_if_lgbm(
         pl.lit(int(new_weathersit)).cast(pl.Int64).alias("weathersit"),
     )
     if new_hum_pct is not None:
-        mod_day = mod_day.with_columns(
-            pl.lit(float(new_hum_pct) / HUM_SCALE_PCT).clip(0.0, 1.0).alias("hum")
-        )
+        mod_day = mod_day.with_columns(pl.lit(float(new_hum_pct) / HUM_SCALE_PCT).clip(0.0, 1.0).alias("hum"))
 
     x_future = to_mlforecast_df(mod_day, include_target=False)
     captured: List[pl.DataFrame] = []
@@ -710,15 +706,11 @@ def run_what_if_lgbm(
     orig_total = float(orig_day["y_pred"].sum())
     new_total = float(result_df["y_pred"].sum())
     delta_total = new_total - orig_total
-    pct_change = (100.0 * delta_total / max(1.0, orig_total))
+    pct_change = 100.0 * delta_total / max(1.0, orig_total)
 
     # Compare SHAP changes in weather & temperature
-    weather_shap_delta = float(
-        result_df["shap_grp_weather"].sum() - orig_day["shap_grp_weather"].sum()
-    )
-    temp_shap_delta = float(
-        result_df["shap_grp_temperature"].sum() - orig_day["shap_grp_temperature"].sum()
-    )
+    weather_shap_delta = float(result_df["shap_grp_weather"].sum() - orig_day["shap_grp_weather"].sum())
+    temp_shap_delta = float(result_df["shap_grp_temperature"].sum() - orig_day["shap_grp_temperature"].sum())
     hum_shap_delta = float(
         result_df["shap_grp_humidity_wind"].sum() - orig_day["shap_grp_humidity_wind"].sum()
     )
@@ -817,12 +809,16 @@ def validate_explanation_faithfulness(
                 new_df=hist_df,
                 X_df=to_mlforecast_df(rain_day, include_target=False),
             )
-            rain_delta = float(np.clip(preds_r["lgbm"].to_numpy(), 0.0, None).sum() - day_orig["y_pred"].sum())
+            rain_delta = float(
+                np.clip(preds_r["lgbm"].to_numpy(), 0.0, None).sum() - day_orig["y_pred"].sum()
+            )
             weather_deltas.append(rain_delta)
             if rain_delta < 0:
                 weather_drop_pass += 1
 
-    corr = float(np.corrcoef(shap_temp_deltas, actual_temp_deltas)[0, 1]) if len(actual_temp_deltas) > 1 else 1.0
+    corr = (
+        float(np.corrcoef(shap_temp_deltas, actual_temp_deltas)[0, 1]) if len(actual_temp_deltas) > 1 else 1.0
+    )
 
     # Plain-language audit across all generated day & peak explanations
     return {

@@ -43,9 +43,7 @@ def main() -> None:
     pipeline_t0 = time.perf_counter()
     print("[1/7] Loading and hourly-aligning UCI Bike Sharing dataset via Polars...")
     full_df = load_and_align_hourly_data()
-    test_start_ds, test_end_ds, test_dtedays = get_train_test_split_dates(
-        full_df, test_days=TEST_DAYS
-    )
+    test_start_ds, test_end_ds, test_dtedays = get_train_test_split_dates(full_df, test_days=TEST_DAYS)
     pre_test_df = full_df.filter(pl.col("ds") < test_start_ds)
     test_actual_df = full_df.filter(pl.col("ds") >= test_start_ds)
 
@@ -55,9 +53,7 @@ def main() -> None:
     )
 
     print("[2/7] Simulating forecast-time weather uncertainty on 28-day test horizon...")
-    test_sim_df = simulate_weather_forecast(
-        test_actual_df, horizon=24, seed=WEATHER_NOISE_SEED
-    )
+    test_sim_df = simulate_weather_forecast(test_actual_df, horizon=24, seed=WEATHER_NOISE_SEED)
 
     print("[3/7] Running pre-test ablation & Optuna hyperparameter tuning suite...")
     tuning_df = run_tuning_experiments(pre_test_df, val_days=VAL_DAYS)
@@ -90,13 +86,9 @@ def main() -> None:
     lgbm_elapsed = time.perf_counter() - t_lgbm_0
     fcst = daily_fcsts[test_dtedays[-1]]
 
-    cqr_bundle = fit_and_conformalize_cqr(
-        pre_test_df=pre_test_df, spec=champion_spec, cal_days=CAL_DAYS
-    )
+    cqr_bundle = fit_and_conformalize_cqr(pre_test_df=pre_test_df, spec=champion_spec, cal_days=CAL_DAYS)
     X_test_mat = lgbm_feats_df.select(cqr_bundle.feature_names).to_numpy()
-    ci_low, ci_high = predict_conformal_intervals(
-        cqr_bundle, X_test_mat, lgbm_preds_df["y_pred"].to_numpy()
-    )
+    ci_low, ci_high = predict_conformal_intervals(cqr_bundle, X_test_mat, lgbm_preds_df["y_pred"].to_numpy())
 
     print("[5/7] Computing exact per-day TreeSHAP explanations & validating faithfulness...")
     shap_chunks: List[pl.DataFrame] = []
@@ -108,9 +100,7 @@ def main() -> None:
         )
         shap_chunks.append(day_xai.compute_shap_table(day_feats))
     shap_df = pl.concat(shap_chunks).sort("ds")
-    xai_engine = ExplainabilityEngine(
-        lgbm_model=fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names
-    )
+    xai_engine = ExplainabilityEngine(lgbm_model=fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names)
 
     lgbm_full_test = (
         test_sim_df.join(lgbm_preds_df.drop(["unique_id", "dteday"]), on="ds", how="inner")
@@ -155,9 +145,7 @@ def main() -> None:
 
     m_lgbm = compute_metrics(obs_lgbm["y"].to_numpy(), obs_lgbm["y_pred"].to_numpy())
     m_base = compute_metrics(obs_base["y"].to_numpy(), obs_base["y_pred"].to_numpy())
-    m_chronos = compute_metrics(
-        obs_chronos["y"].to_numpy(), obs_chronos["y_pred"].to_numpy()
-    )
+    m_chronos = compute_metrics(obs_chronos["y"].to_numpy(), obs_chronos["y_pred"].to_numpy())
 
     # Post-hoc Weather Robustness Audit: compare Oracle realized weather vs Simulated 11:59 PM forecast
     oracle_chunks = [
@@ -188,16 +176,14 @@ def main() -> None:
     peak_mae_lgbm = float(
         np.mean(
             np.abs(
-                obs_lgbm.filter(peak_mask)["y"].to_numpy()
-                - obs_lgbm.filter(peak_mask)["y_pred"].to_numpy()
+                obs_lgbm.filter(peak_mask)["y"].to_numpy() - obs_lgbm.filter(peak_mask)["y_pred"].to_numpy()
             )
         )
     )
     peak_mae_base = float(
         np.mean(
             np.abs(
-                obs_base.filter(peak_mask)["y"].to_numpy()
-                - obs_base.filter(peak_mask)["y_pred"].to_numpy()
+                obs_base.filter(peak_mask)["y"].to_numpy() - obs_base.filter(peak_mask)["y_pred"].to_numpy()
             )
         )
     )
@@ -254,19 +240,13 @@ def main() -> None:
     print(comparison_df)
 
     # Comparable workday/non-workday daily totals from recent 90 days of pre-test history
-    recent_pre = pre_test_df.filter(
-        pl.col("ds") >= (test_start_ds - timedelta(days=90))
-    )
+    recent_pre = pre_test_df.filter(pl.col("ds") >= (test_start_ds - timedelta(days=90)))
     recent_daily = recent_pre.group_by("dteday").agg(
         pl.col("y").sum().alias("day_total"),
         pl.col("workingday").max().alias("workingday"),
     )
-    comparable_workday_avg = float(
-        recent_daily.filter(pl.col("workingday") == 1)["day_total"].mean()
-    )
-    comparable_nonwork_avg = float(
-        recent_daily.filter(pl.col("workingday") == 0)["day_total"].mean()
-    )
+    comparable_workday_avg = float(recent_daily.filter(pl.col("workingday") == 1)["day_total"].mean())
+    comparable_nonwork_avg = float(recent_daily.filter(pl.col("workingday") == 0)["day_total"].mean())
     hourly_comp_df = (
         recent_pre.filter(pl.col("is_observed"))
         .group_by(["weekday", "hr"])
@@ -354,7 +334,7 @@ def main() -> None:
 
     print(
         f"\nPipeline complete in {total_runtime:.2f}s! "
-        f"Test Conformal Coverage: {test_coverage*100:.1f}% (Target: 90.0%)."
+        f"Test Conformal Coverage: {test_coverage * 100:.1f}% (Target: 90.0%)."
     )
 
 

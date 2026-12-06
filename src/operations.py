@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 
 # Operational unit economics assumptions (clearly documented in UI & methodology)
-MISSED_RIDE_COST_USD = 3.50     # Lost revenue / rider churn penalty per unserved peak-hour bike request
+MISSED_RIDE_COST_USD = 3.50  # Lost revenue / rider churn penalty per unserved peak-hour bike request
 REBALANCE_BIKE_COST_USD = 0.85  # Truck staging / handling cost per pre-positioned buffer bike
 
 
@@ -72,22 +72,12 @@ def compute_operations_impact(
         )
 
     out_df = pl.DataFrame(rows)
-    base_unmet = float(
-        out_df.filter(pl.col("model_key") == "baseline")["unmet_peak_rides"][0]
-    )
-    base_cost = float(
-        out_df.filter(pl.col("model_key") == "baseline")["total_ops_cost_usd"][0]
-    )
+    base_unmet = float(out_df.filter(pl.col("model_key") == "baseline")["unmet_peak_rides"][0])
+    base_cost = float(out_df.filter(pl.col("model_key") == "baseline")["total_ops_cost_usd"][0])
 
     return out_df.with_columns(
-        (
-            100.0
-            * (base_unmet - pl.col("unmet_peak_rides"))
-            / max(1.0, base_unmet)
-        )
+        (100.0 * (base_unmet - pl.col("unmet_peak_rides")) / max(1.0, base_unmet))
         .round(1)
         .alias("unmet_reduction_vs_baseline_pct"),
-        (base_cost - pl.col("total_ops_cost_usd"))
-        .round(2)
-        .alias("net_savings_vs_baseline_usd"),
+        (base_cost - pl.col("total_ops_cost_usd")).round(2).alias("net_savings_vs_baseline_usd"),
     )

@@ -52,17 +52,11 @@ def fit_and_conformalize_cqr(
     fcst_cal = build_mlforecast(spec)
     fit_mlforecast_with_spec(fcst_cal, train_sub, spec)
 
-    prep_df = fcst_cal.preprocess(
-        to_mlforecast_df(train_sub, include_target=True), static_features=[]
-    )
+    prep_df = fcst_cal.preprocess(to_mlforecast_df(train_sub, include_target=True), static_features=[])
     feat_cols = list(fcst_cal.ts.features_order_)
     X_train = prep_df.select(feat_cols).to_numpy()
     y_train = prep_df["y"].to_numpy()
-    w_train = (
-        np.linspace(0.4, 1.0, len(y_train))
-        if spec.use_recency_weights and len(y_train) > 1
-        else None
-    )
+    w_train = np.linspace(0.4, 1.0, len(y_train)) if spec.use_recency_weights and len(y_train) > 1 else None
 
     base_q_params = {
         "n_estimators": spec.lgbm_params.get("n_estimators", 350),
@@ -165,9 +159,7 @@ def assess_day_uncertainty(
     rain_hours = int(day_df.filter(pl.col("weathersit") >= 3).height)
     has_bad_weather = max_ws >= 3
 
-    extreme_temp = bool(
-        (day_df["temp"].min() * 41.0 < 2.0) or (day_df["temp"].max() * 41.0 > 33.0)
-    )
+    extreme_temp = bool((day_df["temp"].min() * 41.0 < 2.0) or (day_df["temp"].max() * 41.0 > 33.0))
 
     is_low_conf = (
         (width_ratio >= ratio_threshold)
@@ -176,9 +168,7 @@ def assess_day_uncertainty(
         or (rain_hours >= 6)
         or (max_ws == 4)
     )
-    is_med_conf = (not is_low_conf) and (
-        (width_ratio >= 1.20) or has_bad_weather or extreme_temp
-    )
+    is_med_conf = (not is_low_conf) and ((width_ratio >= 1.20) or has_bad_weather or extreme_temp)
 
     if is_low_conf:
         confidence_label = "Low"

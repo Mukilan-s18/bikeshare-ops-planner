@@ -1,0 +1,630 @@
+"""Bike-Share Demand Planner — Operator-Centric Explainable Forecasting Dashboard."""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import plotly.graph_objects as go
+import polars as pl
+import streamlit as st
+import streamlit_shadcn_ui as sui
+from streamlit_option_menu import option_menu
+
+from src.config import HUM_SCALE_PCT, TEMP_SCALE_C, WEATHER_LABELS, WEEKDAY_NAMES
+from src.evaluation import load_json, load_parquet, load_pickle
+from src.explainability import (
+    FEATURE_GROUP_LABELS,
+    ExplainabilityEngine,
+    build_dispatch_schedule,
+    diagnose_forecast_error,
+    format_hour_12h,
+    run_what_if_lgbm,
+)
+from src.uncertainty import assess_day_uncertainty
+
+st.set_page_config(
+    page_title="Bike-Share Demand Planner",
+    page_icon="🚲",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Frost & Slate palette + Manrope / JetBrains Mono typography (design-taste-frontend system)
+st.markdown(
+    """
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+    :root {
+        --bg: #f7f9fa;
+        --surface: #ecf0f2;
+        --card: #ffffff;
+        --ink: #1f3038;
+        --muted: #5d6b72;
+        --accent: #0d7480;
+        --border: rgba(31, 48, 56, 0.12);
+    }
+
+    html, body, [class*="css"] {
+        font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+        color: var(--ink);
+    }
+
+    .stApp {
+        background-color: var(--bg);
+    }
+
+    .block-container {
+        padding: 1.15rem 2.2rem 2.5rem 2.2rem !important;
+        max-width: 100% !important;
+    }
+
+    [data-testid="stAppDeployButton"] {
+        display: none;
+    }
+
+    h1, h2, h3 {
+        font-family: 'Manrope', sans-serif;
+        color: var(--ink);
+        letter-spacing: -0.025em;
+        font-weight: 700;
+    }
+
+    [data-testid="stMetric"] {
+        background-color: var(--card) !important;
+        border: 1px solid #dbe2e6 !important;
+        border-left: 3px solid var(--accent) !important;
+        border-radius: 10px !important;
+        padding: 0.8rem 0.95rem !important;
+        box-shadow: none !important;
+    }
+
+    [data-testid="stMetricLabel"] p {
+        font-size: 0.78rem !important;
+        font-weight: 600 !important;
+        color: var(--muted) !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+    }
+
+    [data-testid="stMetricValue"] > div {
+        font-family: 'JetBrains Mono', monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1.5rem !important;
+        line-height: 1.2 !important;
+        letter-spacing: -0.02em !important;
+        color: var(--ink) !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+    }
+
+    [data-testid="stMetricDelta"] > div {
+        font-size: 0.76rem !important;
+        line-height: 1.3 !important;
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+    }
+
+    [data-testid="stSidebar"] {
+        background-color: var(--surface);
+        border-right: 1px solid var(--border);
+        min-width: 255px !important;
+        max-width: 265px !important;
+    }
+    [data-testid="stSidebar"] > div:first-child {
+        width: 260px !important;
+    }
+
+    .app-header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 0.75rem;
+        padding-bottom: 0.85rem;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 1rem;
+    }
+    .app-title {
+        font-size: 1.85rem;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        color: var(--ink);
+        margin: 0;
+        line-height: 1.15;
+    }
+    .app-subtitle {
+        font-size: 0.94rem;
+        color: var(--muted);
+        margin: 0.25rem 0 0 0;
+    }
+
+    .weather-strip {
+        background-color: var(--card);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--accent);
+        border-radius: 10px;
+        padding: 0.7rem 1rem;
+        font-size: 0.91rem;
+        color: var(--ink);
+        margin-bottom: 1rem;
+    }
+
+    .advisory-low {
+        background-color: #fef3c7;
+        color: #78350f;
+        border: 1px solid rgba(180, 83, 9, 0.28);
+        border-left: 4px solid #b45309;
+        padding: 0.9rem 1.15rem;
+        border-radius: 12px;
+        font-size: 0.97rem;
+        line-height: 1.5;
+        margin: 0.85rem 0 1.1rem 0;
+    }
+    .advisory-medium {
+        background-color: #eef6f7;
+        color: #134e56;
+        border: 1px solid rgba(13, 116, 128, 0.25);
+        border-left: 4px solid var(--accent);
+        padding: 0.9rem 1.15rem;
+        border-radius: 12px;
+        font-size: 0.97rem;
+        line-height: 1.5;
+        margin: 0.85rem 0 1.1rem 0;
+    }
+    .advisory-high {
+        background-color: #ecfdf5;
+        color: #064e3b;
+        border: 1px solid rgba(4, 120, 87, 0.25);
+        border-left: 4px solid #047857;
+        padding: 0.9rem 1.15rem;
+        border-radius: 12px;
+        font-size: 0.97rem;
+        line-height: 1.5;
+        margin: 0.85rem 0 1.1rem 0;
+    }
+
+    .surface-card {
+        background-color: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 1.15rem 1.25rem;
+        margin-bottom: 0.75rem;
+        transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .surface-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(13, 116, 128, 0.35);
+    }
+
+    .peak-rank {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        margin-bottom: 0.35rem;
+    }
+    .peak-metric {
+        font-family: 'JetBrains Mono', monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 1.6rem;
+        font-weight: 700;
+        color: var(--ink);
+        line-height: 1.15;
+    }
+    .peak-band {
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin: 0.2rem 0 0.7rem 0;
+        padding-bottom: 0.6rem;
+        border-bottom: 1px solid var(--border);
+    }
+    .peak-copy {
+        font-size: 0.95rem;
+        line-height: 1.55;
+        color: var(--ink);
+        margin: 0;
+    }
+
+    .action-panel {
+        background-color: var(--card);
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--accent);
+        padding: 0.95rem 1.15rem;
+        border-radius: 12px;
+        color: var(--ink);
+        font-size: 0.96rem;
+        line-height: 1.55;
+        margin-bottom: 0.85rem;
+    }
+
+    .section-kicker {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        margin-bottom: 0.15rem;
+    }
+    .section-heading {
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+        margin: 0 0 0.6rem 0;
+    }
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+def _md_bold_to_html(text: str) -> str:
+    """Convert **bold** markdown spans cleanly to <strong> tags for HTML cards."""
+    parts = text.split("**")
+    out = []
+    for idx, chunk in enumerate(parts):
+        out.append(f"<strong>{chunk}</strong>" if idx % 2 == 1 else chunk)
+    return "".join(out)
+
+
+@st.cache_resource
+def load_runtime_assets():
+    full_df = load_parquet("full_aligned_hourly.parquet")
+    test_lgbm = load_parquet("test_lgbm.parquet")
+    test_base = load_parquet("test_baseline.parquet")
+    test_chronos = load_parquet("test_chronos.parquet")
+    daily_summary = load_parquet("daily_summary.parquet")
+    comparison_df = load_parquet("model_comparison.parquet")
+    tuning_df = load_parquet("tuning_results.parquet")
+    optuna_df = load_parquet("optuna_trials.parquet")
+    operations_df = load_parquet("operations_impact.parquet")
+    metadata = load_json("pipeline_metadata.json")
+    faithfulness = load_json("faithfulness_check.json")
+    fcst = load_pickle("lgbm_mlforecast.pkl")
+    cqr_bundle = load_pickle("mapie_conformal.pkl")
+    xai_engine = ExplainabilityEngine(
+        lgbm_model=fcst.models_["lgbm"], feature_names=cqr_bundle.feature_names
+    )
+    return {
+        "full_df": full_df,
+        "test_lgbm": test_lgbm,
+        "test_base": test_base,
+        "test_chronos": test_chronos,
+        "daily_summary": daily_summary,
+        "comparison_df": comparison_df,
+        "tuning_df": tuning_df,
+        "optuna_df": optuna_df,
+        "operations_df": operations_df,
+        "metadata": metadata,
+        "faithfulness": faithfulness,
+        "fcst": fcst,
+        "cqr_bundle": cqr_bundle,
+        "xai_engine": xai_engine,
+    }
+
+
+assets = load_runtime_assets()
+metadata = assets["metadata"]
+comparison_df = assets["comparison_df"]
+daily_summary = assets["daily_summary"]
+test_days = metadata["test_days"]
+
+MODEL_OPTIONS = {
+    "LightGBM (Champion — Nixtla MLForecast)": "lgbm",
+    "Seasonal Naive (Baseline — Same Hour Last Week)": "baseline",
+    "Amazon Chronos-T5-Mini (Pretrained Foundation)": "chronos",
+}
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.markdown('<div class="section-kicker">Operations Console</div>', unsafe_allow_html=True)
+    st.markdown("### Dispatch & Model Controls")
+    st.caption(f"Held-out horizon: `{metadata['test_start']}` to `{metadata['test_end']}` (28 days)")
+
+    if "date_picker_select" not in st.session_state:
+        st.session_state.date_picker_select = "2012-12-12"
+
+    st.markdown("**Scenario Presets**")
+    if st.button("Normal Workday (Dec 12)", width="stretch"):
+        st.session_state.date_picker_select = "2012-12-12"
+    if st.button("Rain Storm (Dec 26)", width="stretch"):
+        st.session_state.date_picker_select = "2012-12-26"
+    if st.button("Holiday + Rain (Dec 25)", width="stretch"):
+        st.session_state.date_picker_select = "2012-12-25"
+
+    selected_day = st.selectbox(
+        "Target Forecast Date",
+        options=test_days,
+        key="date_picker_select",
+    )
+
+    selected_model_label = st.radio(
+        "Active Forecasting Model",
+        options=list(MODEL_OPTIONS.keys()),
+        index=0,
+    )
+    model_key = MODEL_OPTIONS[selected_model_label]
+
+    st.divider()
+    st.markdown("**System Guarantees**")
+    st.caption(
+        f"• **Engine:** Polars + Nixtla `mlforecast`\n"
+        f"• **Uncertainty:** MAPIE CQR ({metadata['test_empirical_coverage']*100:.1f}% test coverage)\n"
+        f"• **Full CPU Pipeline:** {metadata['total_pipeline_runtime_sec']}s (<600s limit)\n"
+        f"• **Forecast Weather Noise:** ±{metadata['weather_noise_temp_c_std']:.0f}°C std error"
+    )
+
+# --- HEADER & TOP NAVIGATION ---
+st.markdown(
+    """
+<div class="app-header">
+  <div>
+    <h1 class="app-title">Bike-Share Demand Planner</h1>
+    <p class="app-subtitle">Explainable 24-hour fleet demand forecasting, conformal risk bounds, and shift dispatch intelligence.</p>
+  </div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+sui.badges(
+    items=[
+        ("Zero-Leakage Forecast Origin (23:00)", "secondary"),
+        (f"MAPIE 90% Coverage: {metadata['test_empirical_coverage']*100:.1f}%", "default"),
+        ("±2°C Weather Error Modeled", "secondary"),
+        (f"Full CPU Runtime: {metadata['total_pipeline_runtime_sec']}s", "outline"),
+    ],
+)
+
+active_view = option_menu(
+    menu_title=None,
+    options=["Operations Planner", "Model Benchmark & ROI", "Methodology & Audit"],
+    icons=["activity", "bar-chart-line", "shield-check"],
+    orientation="horizontal",
+    default_index=0,
+    styles={
+        "container": {
+            "padding": "4px",
+            "background-color": "#ecf0f2",
+            "border-radius": "10px",
+            "border": "1px solid rgba(31, 48, 56, 0.10)",
+            "margin-bottom": "1.1rem",
+        },
+        "icon": {"color": "#0d7480", "font-size": "15px"},
+        "nav-link": {
+            "font-family": "Manrope, sans-serif",
+            "font-size": "14px",
+            "font-weight": "600",
+            "color": "#1f3038",
+            "border-radius": "8px",
+            "padding": "8px 14px",
+        },
+        "nav-link-selected": {
+            "background-color": "#ffffff",
+            "color": "#0d7480",
+            "box-shadow": "none",
+            "border": "1px solid rgba(13, 116, 128, 0.25)",
+        },
+    },
+)
+
+if model_key == "lgbm":
+    active_test_df = assets["test_lgbm"]
+elif model_key == "baseline":
+    active_test_df = assets["test_base"]
+else:
+    active_test_df = assets["test_chronos"]
+
+day_df = active_test_df.filter(pl.col("dteday") == selected_day).sort("ds")
+lgbm_day_df = assets["test_lgbm"].filter(pl.col("dteday") == selected_day).sort("ds")
+model_metrics_row = comparison_df.filter(pl.col("model_key") == model_key).to_dicts()[0]
+
+if active_view == "Operations Planner":
+    if model_key == "lgbm":
+        explanation = ExplainabilityEngine.explain_lgbm_day(
+            day_rows=day_df,
+            comparable_workday_avg=metadata["comparable_workday_avg"],
+            comparable_nonwork_avg=metadata["comparable_nonwork_avg"],
+            comparable_hourly_avgs=metadata.get("comparable_hourly_avgs"),
+        )
+        unc = assess_day_uncertainty(day_df, metadata["cal_median_width"])
+    elif model_key == "baseline":
+        explanation = ExplainabilityEngine.explain_baseline_day(day_rows=day_df)
+        unc = {
+            "confidence_score": "Baseline (Unbounded)",
+            "advisory_text": (
+                "Seasonal Naive repeats last week's exact hourly rentals without weather adjustment or "
+                "conformal uncertainty bounds."
+            ),
+            "recommended_buffer_bikes": 0,
+        }
+    else:
+        explanation = ExplainabilityEngine.explain_chronos_day(day_rows=day_df)
+        p90_p10_mean = float((day_df["chronos_p90"] - day_df["chronos_p10"]).mean())
+        unc = {
+            "confidence_score": "Medium" if p90_p10_mean > 140 else "High",
+            "advisory_text": (
+                f"Amazon Chronos-T5-Mini provides an internal univariate 80% sequence interval "
+                f"(average spread ±{int(round(p90_p10_mean / 2))} bikes/hr) without exogenous weather inputs."
+            ),
+            "recommended_buffer_bikes": max(10, int(round(p90_p10_mean * 0.2))),
+        }
+
+    total_pred = int(round(float(day_df["y_pred"].sum())))
+    total_actual = int(round(float(day_df.filter(pl.col("is_observed"))["y"].sum())))
+    peak_row = day_df.sort("y_pred", descending=True).head(1).to_dicts()[0]
+    weekday_name = WEEKDAY_NAMES.get(int(day_df["weekday"][0]), "")
+    avg_temp_c = float(day_df["temp"].mean()) * TEMP_SCALE_C
+    dom_ws = WEATHER_LABELS.get(int(day_df["weathersit"].max()), "Clear")
+
+    k1, k2, k3, k4, k5 = st.columns(5, gap="small")
+    k1.metric(
+        "Daily Rentals",
+        f"{total_pred:,}",
+        delta=f"Observed: {total_actual:,}",
+        delta_color="off",
+        delta_arrow="off",
+    )
+    k2.metric(
+        "Peak Hour",
+        format_hour_12h(int(peak_row["hr"])),
+        delta=f"{int(round(peak_row['y_pred'])):,} bikes/hr",
+        delta_color="off",
+        delta_arrow="off",
+    )
+    k3.metric(
+        "Confidence",
+        unc["confidence_score"],
+        delta=f"{weekday_name[:3]} • {avg_temp_c:.0f}°C • {dom_ws.split('/')[0].strip()}",
+        delta_color="off",
+        delta_arrow="off",
+    )
+    k4.metric(
+        "28d Test MAE",
+        f"{model_metrics_row['mae']:.2f}",
+        delta=f"Peak MAE: {model_metrics_row['peak_mae']:.2f}",
+        delta_color="off",
+        delta_arrow="off",
+    )
+    k5.metric(
+        "28d Test RMSE",
+        f"{model_metrics_row['rmse']:.2f}",
+        delta=f"R²: {model_metrics_row['r2']:.3f}",
+        delta_color="off",
+        delta_arrow="off",
+    )
+
+    conf_lbl = unc["confidence_score"]
+    banner_cls = (
+        "advisory-low"
+        if "Low" in conf_lbl
+        else ("advisory-high" if "High" in conf_lbl else "advisory-medium")
+    )
+    st.markdown(
+        f'<div class="{banner_cls}">{unc["advisory_text"]}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # --- HERO HOURLY FORECAST CHART ---
+    hrs = day_df["hr"].to_list()
+    hr_labels = [format_hour_12h(h) for h in hrs]
+    tick_vals = [0, 3, 6, 9, 12, 15, 18, 21]
+    tick_text = ["12 AM", "3 AM", "6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM"]
+    y_pred_vals = day_df["y_pred"].to_list()
+    obs_mask_df = day_df.with_columns(
+        pl.when(pl.col("is_observed")).then(pl.col("y")).otherwise(None).alias("y_obs")
+    )
+    y_actual_vals = obs_mask_df["y_obs"].to_list()
+
+    fig = go.Figure()
+    if model_key == "lgbm":
+        ci_low = day_df["ci_lower"].to_list()
+        ci_high = day_df["ci_upper"].to_list()
+        fig.add_trace(
+            go.Scatter(
+                x=hrs + hrs[::-1],
+                y=ci_high + ci_low[::-1],
+                fill="toself",
+                fillcolor="rgba(13, 116, 128, 0.13)",
+                line=dict(color="rgba(255,255,255,0)"),
+                hoverinfo="skip",
+                name="90% MAPIE Conformal Band",
+            )
+        )
+    elif model_key == "chronos":
+        p10 = day_df["chronos_p10"].to_list()
+        p90 = day_df["chronos_p90"].to_list()
+        fig.add_trace(
+            go.Scatter(
+                x=hrs + hrs[::-1],
+                y=p90 + p10[::-1],
+                fill="toself",
+                fillcolor="rgba(4, 120, 87, 0.13)",
+                line=dict(color="rgba(255,255,255,0)"),
+                hoverinfo="skip",
+                name="80% Chronos Sequence Band",
+            )
+        )
+
+    fig.add_trace(
+        go.Scatter(
+            x=hrs,
+            y=y_actual_vals,
+            customdata=hr_labels,
+            mode="lines+markers",
+            name="Observed Actuals",
+            line=dict(color="#1f3038", width=2.4),
+            marker=dict(size=6, color="#1f3038"),
+            hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>Observed</extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=hrs,
+            y=y_pred_vals,
+            customdata=hr_labels,
+            mode="lines+markers",
+            name=f"Predicted ({selected_model_label.split(' ')[0]})",
+            line=dict(color="#0d7480", width=3.0),
+            marker=dict(size=7, color="#0d7480"),
+            hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>Predicted</extra>",
+        )
+    )
+
+    top3_cards = explanation["peak_explanations"]
+    fig.add_trace(
+        go.Scatter(
+            x=[c["hr"] for c in top3_cards],
+            y=[c["expected_rentals"] for c in top3_cards],
+            customdata=[c["hour_label"] for c in top3_cards],
+            mode="markers+text",
+            name="Top 3 Peak Hours",
+            text=[f"Peak #{i+1}" for i in range(len(top3_cards))],
+            textposition="top center",
+            marker=dict(size=11, color="#b45309", symbol="diamond"),
+            hovertemplate="%{customdata}: <b>%{y:.0f}</b> bikes<extra>Peak</extra>",
+        )
+    )
+    fig.update_layout(
+        title=dict(
+            text=f"Hourly Forecast vs. Observed Demand — {weekday_name}, {selected_day}",
+            x=0.0,
+            xanchor="left",
+            y=0.97,
+            yanchor="top",
+        ),
+        xaxis=dict(
+            title="Hour of Day",
+            tickmode="array",
+            tickvals=tick_vals,
+            ticktext=tick_text,
+            tickangle=0,
+        ),
+        yaxis_title="Bike Rentals / Hour",
+        hovermode="x unified",
+        height=440,
+        margin=dict(l=48, r=20, t=92, b=48),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        font=dict(family="Manrope, sans-serif", color="#1f3038"),
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="#ecf0f2")
+    fig.update_yaxes(showgrid=True, gridcolor="#ecf0f2")
+    st.plotly_chart(fig, width="stretch")
+
+
+elif active_view == "Model Benchmark & ROI":
+    st.info("Loading benchmark view.")
+else:
+    st.info("Loading audit view.")

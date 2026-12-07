@@ -13,7 +13,7 @@
 
 An operator-centric, zero-leakage hourly bike-share demand forecasting and fleet-rebalancing platform I built to answer what operations crews actually need at **11:59 PM prior to dispatch**: *how many bikes will be rented tomorrow, which 3 hours will peak, why the model expects those spikes in plain English, and how many buffer bikes to stage when uncertainty widens.*
 
-> **Deliverables at a Glance:** 📄 **[1-Page Explanation Write-Up (PDF)](writeup.pdf)** • 📝 **[Methodology & Limitations (Markdown)](docs/EXPLANATION_METHODOLOGY.md)** • 📊 **[Dashboard App (`app.py`)](app.py)** • 🎥 **Demo Video:** _Add unlisted Loom / YouTube / MP4 link here after recording_
+> **Deliverables at a Glance:** 📄 **[1-Page Explanation Write-Up (PDF)](writeup.pdf)** • 📝 **[Methodology & Limitations (Markdown)](docs/EXPLANATION_METHODOLOGY.md)** • 📊 **[Dashboard App (`app.py`)](app.py)** • 🎥 **[Demo Video (4:25 Walkthrough)](https://youtu.be/k2-Iu_3MqBQ)**
 
 ---
 
@@ -209,5 +209,5 @@ OMP_NUM_THREADS=1 .venv/bin/pytest -v
 
 - **One-Page Technical Write-Up:** [writeup.pdf](writeup.pdf) • [docs/EXPLANATION_METHODOLOGY.md](docs/EXPLANATION_METHODOLOGY.md)
 - **License:** Distributed under the [MIT License](LICENSE)
-- **Demo Video Link:** _Add unlisted Loom / YouTube / MP4 link here after recording_
+- **Demo Video Link:** **[Watch Full 4:25 Walkthrough on YouTube](https://youtu.be/k2-Iu_3MqBQ)** (audio + synced captions)
 - **Walkthrough Coverage:** Normal workday forecast & peak drivers (`2012-12-12`), model switching (`LightGBM` vs. `Seasonal Naive` vs. `Chronos-T5-Mini`), unusual holiday/rain uncertainty & failure diagnosis (`2012-12-25` / `2012-12-26`), live What-If weather overrides, model comparison & operational ROI, and 23:00 forecast-origin leakage prevention.
